@@ -7,16 +7,28 @@
   "observability": {
     "enabled": true
   },
+  "vars": {
+    // Local-dev-only placeholder for the `/admin` API-key-minting route's
+    // shared secret (KTD9's out-of-band key generation). Override with
+    // `wrangler secret put ADMIN_SECRET` for any real deployment.
+    "ADMIN_SECRET": "dev-only-change-me"
+  },
   "durable_objects": {
     "bindings": [
       { "name": "SECTION_DO", "class_name": "SectionDurableObject" },
-      { "name": "DOCUMENT_COORDINATOR_DO", "class_name": "DocumentCoordinatorDurableObject" }
+      { "name": "DOCUMENT_COORDINATOR_DO", "class_name": "DocumentCoordinatorDurableObject" },
+      { "name": "REGISTRY_DO", "class_name": "RegistryDurableObject" },
+      { "name": "MCP_OBJECT", "class_name": "AgentDocMcpServer" }
     ]
   },
   "migrations": [
     {
       "tag": "v1",
       "new_sqlite_classes": ["SectionDurableObject", "DocumentCoordinatorDurableObject"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["RegistryDurableObject", "AgentDocMcpServer"]
     }
   ]
 }
