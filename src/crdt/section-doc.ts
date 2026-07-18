@@ -205,6 +205,14 @@ function rebaseOntoLive(baseDoc: Node, liveDoc: Node, agentTransform: Transform)
   return tr.doc;
 }
 
+/** The result of a successful `applyMarkdown` merge. */
+export interface ApplyMarkdownResult {
+  /** The section's new `baseVersion`, to be echoed back by the caller on its next write. */
+  baseVersion: BaseVersion;
+  /** The merged document's markdown, equivalent to `renderMarkdown(section)` after this call -- returned directly so callers don't have to re-walk the just-updated Y.XmlFragment to get it. */
+  markdown: string;
+}
+
 /**
  * The core convergence function (KTD3). Diffs `newMarkdown` against the
  * section as it existed at `baseVersion` (reconstructed from a snapshot,
@@ -213,20 +221,24 @@ function rebaseOntoLive(baseDoc: Node, liveDoc: Node, agentTransform: Transform)
  * `updateYFragment` -- `y-prosemirror`'s own structural sync mechanism, so
  * unaffected/concurrent content keeps its underlying Yjs item identity.
  *
- * Returns the section's new `baseVersion`, to be echoed back by the caller
- * on its next write.
+ * `markdown` is serialized directly from `finalDoc` (the merged node this
+ * function already built) rather than by re-reading the live fragment back
+ * out afterward -- the two are equivalent by construction (`updateYFragment`
+ * syncs the fragment to match `finalDoc`), so this avoids walking the same
+ * tree twice for one call.
  */
-export function applyMarkdown(section: SectionDoc, baseVersion: BaseVersion, newMarkdown: string): BaseVersion {
+export function applyMarkdown(section: SectionDoc, baseVersion: BaseVersion, newMarkdown: string): ApplyMarkdownResult {
   const baseDoc = reconstructAtVersion(section, baseVersion);
   const { doc: liveDoc, meta } = initLiveDoc(section);
   const targetDoc = parseMarkdown(newMarkdown);
 
   const agentTransform = recreateTransform(baseDoc, targetDoc);
   const finalDoc = rebaseOntoLive(baseDoc, liveDoc, agentTransform);
+  const markdown = renderMarkdownDoc(finalDoc);
 
   updateYFragment(section.ydoc, section.fragment, finalDoc, meta);
 
-  return getBaseVersion(section);
+  return { baseVersion: getBaseVersion(section), markdown };
 }
 
 /**
@@ -236,9 +248,18 @@ export function applyMarkdown(section: SectionDoc, baseVersion: BaseVersion, new
  * never raw Yjs updates or ProseMirror node structures.
  */
 export function diffSince(section: SectionDoc, baseVersion: BaseVersion): string {
+  return diffAgainstMarkdown(section, baseVersion, renderMarkdown(section));
+}
+
+/**
+ * Same as `diffSince`, but takes the "current" side's markdown directly
+ * instead of re-rendering it from `section` -- for callers (e.g.
+ * `SectionDurableObject`'s change-broadcast) that already have it on hand
+ * from a just-completed `applyMarkdown` call.
+ */
+export function diffAgainstMarkdown(section: SectionDoc, baseVersion: BaseVersion, currentMarkdown: string): string {
   const oldMarkdown = renderMarkdownDoc(reconstructAtVersion(section, baseVersion));
-  const newMarkdown = renderMarkdown(section);
-  return unifiedLineDiff(oldMarkdown, newMarkdown);
+  return unifiedLineDiff(oldMarkdown, currentMarkdown);
 }
 
 /** Minimal LCS-based unified line diff (`+`/`-`/` ` prefixed lines). */

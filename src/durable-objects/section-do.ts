@@ -5,6 +5,7 @@ import {
   compactSectionDoc,
   createSectionDoc,
   decodeSectionDoc,
+  diffAgainstMarkdown,
   diffSince as diffSinceSection,
   encodeSectionDoc,
   getBaseVersion,
@@ -12,6 +13,7 @@ import {
   type SectionDoc,
 } from "../crdt/section-doc.ts";
 import { isAtLeastAsRecentAs, type BaseVersion } from "../crdt/state-vector.ts";
+import { base64ToBytes, bytesToBase64 } from "../shared/base64.ts";
 
 /**
  * The DO storage key the section's full encoded Yjs state is persisted
@@ -104,16 +106,11 @@ export class BaseVersionTooStaleError extends Error {
  * this DO must still treat the string as opaque.
  */
 function encodeBaseVersion(version: BaseVersion): string {
-  let binary = "";
-  for (let i = 0; i < version.length; i++) binary += String.fromCharCode(version[i]!);
-  return btoa(binary);
+  return bytesToBase64(version);
 }
 
 function decodeBaseVersion(token: string): BaseVersion {
-  const binary = atob(token);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  return base64ToBytes(token);
 }
 
 /** The shape returned by `readMarkdown`/`updateMarkdown`. */
@@ -198,9 +195,15 @@ export class SectionDurableObject extends DurableObject<Env> {
     // until hydration completes, per the Durable Objects blockConcurrencyWhile
     // pattern for lazy/blocking hydration.
     this.#ready = ctx.blockConcurrencyWhile(async () => {
-      const stored = await ctx.storage.get<Uint8Array>(STORAGE_KEY);
+      // Independent keys, no data dependency between them -- read together
+      // rather than sequentially, since this blocks every RPC method on a
+      // cold start/hibernation wake.
+      const [stored, retentionFloor] = await Promise.all([
+        ctx.storage.get<Uint8Array>(STORAGE_KEY),
+        ctx.storage.get<BaseVersion>(RETENTION_FLOOR_KEY),
+      ]);
       this.#section = stored ? decodeSectionDoc(stored) : createSectionDoc("");
-      this.#retentionFloor = await ctx.storage.get<BaseVersion>(RETENTION_FLOOR_KEY);
+      this.#retentionFloor = retentionFloor;
       await this.#ensureCompactionAlarmScheduled();
     });
   }
@@ -272,12 +275,15 @@ export class SectionDurableObject extends DurableObject<Env> {
     // the caller itself last read.
     const previousVersion = getBaseVersion(section);
 
-    applyMarkdown(section, decodedBaseVersion, newMarkdown);
+    // `applyMarkdown` already renders the merged doc and captures its new
+    // version as part of computing the merge -- reused directly below
+    // instead of re-deriving both from `section` a second time.
+    const result = applyMarkdown(section, decodedBaseVersion, newMarkdown);
     await this.#persist(section);
 
     const snapshot: SectionSnapshot = {
-      markdown: renderMarkdown(section),
-      baseVersion: encodeBaseVersion(getBaseVersion(section)),
+      markdown: result.markdown,
+      baseVersion: encodeBaseVersion(result.baseVersion),
     };
     this.#broadcastChange(section, previousVersion, snapshot);
     return snapshot;
@@ -303,7 +309,7 @@ export class SectionDurableObject extends DurableObject<Env> {
 
     const message: ChangeNotification = {
       baseVersion: snapshot.baseVersion,
-      diff: diffSinceSection(section, previousVersion),
+      diff: diffAgainstMarkdown(section, previousVersion, snapshot.markdown),
     };
     const payload = JSON.stringify(message);
 

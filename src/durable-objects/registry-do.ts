@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../types.ts";
+import { base64UrlToBytes, bytesToBase64Url } from "../shared/base64.ts";
 
 /**
  * Global document registry + API-key credential store (U7's gap-resolution
@@ -57,22 +58,6 @@ function emptyState(): RegistryState {
   return { documents: {}, collaborators: {}, apiKeys: {} };
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** Inverse of `toBase64Url`: restores standard base64 alphabet/padding before `atob`. */
-function fromBase64(value: string): Uint8Array {
-  const standard = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = standard + "=".repeat((4 - (standard.length % 4)) % 4);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
 /** SHA-256(salt || utf8(key)), base64url-encoded. Workers-native (`crypto.subtle`) -- no Node-only crypto dependency (per the task's constraint that this must run in workerd). */
 async function hashKey(salt: Uint8Array, key: string): Promise<string> {
   const keyBytes = new TextEncoder().encode(key);
@@ -80,7 +65,7 @@ async function hashKey(salt: Uint8Array, key: string): Promise<string> {
   combined.set(salt, 0);
   combined.set(keyBytes, salt.length);
   const digest = await crypto.subtle.digest("SHA-256", combined);
-  return toBase64Url(new Uint8Array(digest));
+  return bytesToBase64Url(new Uint8Array(digest));
 }
 
 /** Constant-time-ish string comparison for the hash check -- avoids a short-circuiting `===` leaking hash-prefix-match timing. */
@@ -179,10 +164,10 @@ export class RegistryDurableObject extends DurableObject<Env> {
    */
   async mintApiKey(agentId: string): Promise<string> {
     const state = await this.#getState();
-    const rawKey = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const rawKey = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const hash = await hashKey(salt, rawKey);
-    state.apiKeys[agentId] = { salt: toBase64Url(salt), hash };
+    state.apiKeys[agentId] = { salt: bytesToBase64Url(salt), hash };
     await this.#persist(state);
     return rawKey;
   }
@@ -197,7 +182,7 @@ export class RegistryDurableObject extends DurableObject<Env> {
     const state = await this.#getState();
     const credential = state.apiKeys[agentId];
     if (!credential) return false;
-    const candidateHash = await hashKey(fromBase64(credential.salt), presentedKey);
+    const candidateHash = await hashKey(base64UrlToBytes(credential.salt), presentedKey);
     return timingSafeEqual(candidateHash, credential.hash);
   }
 }

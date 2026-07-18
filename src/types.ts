@@ -1,9 +1,8 @@
 /**
- * Shared TypeScript types for AgentDoc.
- *
- * This file is intentionally minimal for U1 (repo scaffolding). Later units
- * (U2-U7) will extend these types as the CRDT engine, Durable Objects, and
- * MCP tool surface are implemented.
+ * Shared TypeScript types for AgentDoc: the Worker environment bindings only.
+ * Per-domain result shapes (a section's content/version, document metadata,
+ * etc.) live alongside the Durable Object/tool code that defines them, e.g.
+ * `SectionSnapshot` in `durable-objects/section-do.ts`.
  */
 
 import type { DocumentCoordinatorDurableObject } from "./durable-objects/document-coordinator-do.ts";
@@ -31,28 +30,4 @@ export interface Env {
    * placeholder.
    */
   ADMIN_SECRET: string;
-}
-
-/**
- * Placeholder shape for a single section's state, as it will be read from /
- * written to a SectionDurableObject. Fleshed out in U2/U3.
- */
-export interface SectionState {
-  sectionId: string;
-  /** Section content as markdown (R1). */
-  markdown: string;
-  /** Opaque cursor token (a Yjs state vector, base64-encoded) - KTD3. */
-  baseVersion: string;
-}
-
-/**
- * Placeholder shape for document-level metadata, as it will be read from /
- * written to a DocumentCoordinatorDurableObject. Fleshed out in U4.
- */
-export interface DocumentMetadata {
-  documentId: string;
-  title: string;
-  /** Agent identities explicitly permitted to access this document (R15). */
-  collaborators: string[];
-  sections: Array<{ sectionId: string; title: string; createdAt: number }>;
 }

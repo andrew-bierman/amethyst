@@ -55,7 +55,7 @@ describe("section-doc: happy paths", () => {
     const section = createSectionDoc("First paragraph.");
     const v0 = getBaseVersion(section);
 
-    const v1 = applyMarkdown(section, v0, "First paragraph.\n\nSecond paragraph.");
+    const { baseVersion: v1 } = applyMarkdown(section, v0, "First paragraph.\n\nSecond paragraph.");
     applyMarkdown(section, v1, "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.");
 
     const result = renderMarkdown(section);
@@ -195,8 +195,8 @@ describe("section-doc: convergence (core proof, KTD3)", () => {
     // Simulate an agent going offline for 5 minutes: several other updates
     // land on the live doc while this agent's `baseVersion` stays fixed.
     let v = staleBase;
-    v = applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two.\n\nLine three.");
-    v = applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two UPDATED-2.\n\nLine three.");
+    ({ baseVersion: v } = applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two.\n\nLine three."));
+    ({ baseVersion: v } = applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two UPDATED-2.\n\nLine three."));
     applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two UPDATED-2.\n\nLine three UPDATED-3.");
 
     // The offline agent reconnects and submits an edit anchored to its
@@ -346,7 +346,7 @@ describe("section-doc: compactSectionDoc (KTD6/U8 retention-window compaction)",
     // old paragraph and inserts a new one each time) to accumulate a
     // meaningful amount of tombstone history.
     for (let i = 1; i <= 200; i++) {
-      base = applyMarkdown(section, base, `Paragraph ${i}.`);
+      ({ baseVersion: base } = applyMarkdown(section, base, `Paragraph ${i}.`));
     }
 
     const sizeBeforeCompaction = encodeSectionDoc(section).length;
@@ -370,9 +370,9 @@ describe("section-doc: compactSectionDoc (KTD6/U8 retention-window compaction)",
     // with full fidelity, since any baseVersion from here forward dominates
     // the boundary.
     let v = boundary;
-    v = applyMarkdown(section, v, "Line one UPDATED.\n\nLine two.\n\nLine three.");
+    ({ baseVersion: v } = applyMarkdown(section, v, "Line one UPDATED.\n\nLine two.\n\nLine three."));
     const midVersion = v; // captured strictly after the boundary
-    v = applyMarkdown(section, v, "Line one UPDATED.\n\nLine two UPDATED.\n\nLine three.");
+    ({ baseVersion: v } = applyMarkdown(section, v, "Line one UPDATED.\n\nLine two UPDATED.\n\nLine three."));
 
     const compacted = compactSectionDoc(section, boundary);
 

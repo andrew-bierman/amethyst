@@ -32,7 +32,6 @@ import {
 } from "./tools/coordination.ts";
 import { addCollaborator, createDocument, getDocumentMetadata, listDocuments } from "./tools/documents.ts";
 import { createSection, deleteSection, listSections, readSection, updateSection } from "./tools/sections.ts";
-import { assertKnownDocument } from "./tools/shared.ts";
 
 /** Per-session auth context threaded onto this DO via `ctx.props` (see the module comment). */
 interface AgentDocMcpProps extends Record<string, unknown> {
@@ -253,7 +252,6 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
       },
       async ({ docId, sectionId, version }) =>
         runTool(async () => {
-          await assertKnownDocument(this.env, docId);
           const diff = await getDiffSinceSection(this.env, docId, sectionId, version, this.#callerAgentId());
           return { diff };
         }),
@@ -277,7 +275,6 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
       },
       async ({ docId, sectionId, waitMs }, extra) =>
         runTool(async () => {
-          await assertKnownDocument(this.env, docId);
           const stream = await subscribeToSection(this.env, docId, sectionId, this.#callerAgentId());
           const iterator = stream[Symbol.asyncIterator]();
           const notifications: ChangeNotification[] = [];

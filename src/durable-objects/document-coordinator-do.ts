@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../types.ts";
 import type { SectionSnapshot } from "./section-do.ts";
+import { sectionDoName } from "./section-routing.ts";
 
 /**
  * One entry in a document's ordered section index (R2). Deliberately never
@@ -131,14 +132,21 @@ export class SectionNotFoundError extends Error {
 export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   #state: CoordinatorState | undefined;
   #ready: Promise<void>;
+  /** Mirrors whether a disconnect-sweep alarm is currently pending -- see `#ensureAlarmScheduled`. */
+  #alarmScheduled = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
-      const stored = await ctx.storage.get<Partial<CoordinatorState>>(STORAGE_KEY);
+      // Independent reads, no data dependency between them.
+      const [stored, alarm] = await Promise.all([
+        ctx.storage.get<Partial<CoordinatorState>>(STORAGE_KEY),
+        ctx.storage.getAlarm(),
+      ]);
       // Defaults `claims`/`presence` for state persisted before U5 introduced
       // them; `stored`'s own fields always win when present.
       this.#state = stored ? { ...emptyState(), ...stored } : emptyState();
+      this.#alarmScheduled = alarm !== null;
     });
   }
 
@@ -166,10 +174,9 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     }
   }
 
-  /** `${docId}:${sectionId}` naming convention for routing to a SectionDO instance (KTD2). */
-  #sectionDoName(sectionId: string): string {
-    const docId = this.ctx.id.name ?? this.ctx.id.toString();
-    return `${docId}:${sectionId}`;
+  /** This document's own `docId`, as it names the coordinator itself (`getByName(docId)`). */
+  #docId(): string {
+    return this.ctx.id.name ?? this.ctx.id.toString();
   }
 
   /**
@@ -205,12 +212,33 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
    * pending. Deliberately does NOT push an already-scheduled alarm further
    * out on every heartbeat -- that would let a busy agent's traffic delay
    * detection of a DIFFERENT, genuinely stale agent past R9's 10s bound.
+   *
+   * Tracked via an in-memory flag rather than a `ctx.storage.getAlarm()`
+   * read on every call: this method runs on every content read/write/claim/
+   * heartbeat (the system's actual hot path), and this instance is the only
+   * writer of its own alarm, so nothing external can invalidate the flag
+   * between calls. Initialized from storage once, in the constructor, so a
+   * post-hibernation wake still reflects a truly-pending alarm rather than
+   * assuming none exists.
    */
   async #ensureAlarmScheduled(): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null) {
-      await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
-    }
+    if (this.#alarmScheduled) return;
+    await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
+    this.#alarmScheduled = true;
+  }
+
+  /**
+   * Shared tail for every method that represents "this agent did something"
+   * (a read, a write, a claim, or a bare heartbeat): records presence
+   * activity, persists, and ensures the disconnect-sweep alarm is scheduled.
+   * `sectionId` is passed only when the activity is section-scoped (read/
+   * write/claim); a bare `heartbeat` omits it, matching `#touchPresence`'s
+   * own "leave `currentSectionId` unchanged when not given" contract.
+   */
+  async #recordActivity(state: CoordinatorState, callerAgentId: string, sectionId?: string): Promise<void> {
+    this.#touchPresence(state, callerAgentId, sectionId);
+    await this.#persist(state);
+    await this.#ensureAlarmScheduled();
   }
 
   /**
@@ -332,14 +360,12 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     this.#assertCollaborator(state, callerAgentId);
     this.#assertSectionExists(state, sectionId);
 
-    const stub = this.env.SECTION_DO.getByName(this.#sectionDoName(sectionId));
+    const stub = this.env.SECTION_DO.getByName(sectionDoName(this.#docId(), sectionId));
     const snapshot = await stub.readMarkdown();
 
-    // Reading a section is activity signal for presence (R9) -- see
-    // `#touchPresence`. Never consults or touches `state.claims`.
-    this.#touchPresence(state, callerAgentId, sectionId);
-    await this.#persist(state);
-    await this.#ensureAlarmScheduled();
+    // Reading a section is activity signal for presence (R9). Never
+    // consults or touches `state.claims`.
+    await this.#recordActivity(state, callerAgentId, sectionId);
 
     return snapshot;
   }
@@ -361,12 +387,10 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     this.#assertCollaborator(state, callerAgentId);
     this.#assertSectionExists(state, sectionId);
 
-    const stub = this.env.SECTION_DO.getByName(this.#sectionDoName(sectionId));
+    const stub = this.env.SECTION_DO.getByName(sectionDoName(this.#docId(), sectionId));
     const snapshot = await stub.updateMarkdown(newMarkdown, baseVersion);
 
-    this.#touchPresence(state, callerAgentId, sectionId);
-    await this.#persist(state);
-    await this.#ensureAlarmScheduled();
+    await this.#recordActivity(state, callerAgentId, sectionId);
 
     return snapshot;
   }
@@ -383,9 +407,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     this.#assertSectionExists(state, sectionId);
 
     state.claims[sectionId] = { agentId: callerAgentId, claimedAt: Date.now() };
-    this.#touchPresence(state, callerAgentId, sectionId);
-    await this.#persist(state);
-    await this.#ensureAlarmScheduled();
+    await this.#recordActivity(state, callerAgentId, sectionId);
   }
 
   /**
@@ -427,9 +449,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     const state = await this.#getState();
     this.#assertCollaborator(state, callerAgentId);
 
-    this.#touchPresence(state, callerAgentId);
-    await this.#persist(state);
-    await this.#ensureAlarmScheduled();
+    await this.#recordActivity(state, callerAgentId);
   }
 
   /**
@@ -462,20 +482,31 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     const state = await this.#getState();
     const now = Date.now();
     let anyStillConnected = false;
+    let changed = false;
 
     for (const presence of Object.values(state.presence)) {
       if (presence.status !== "connected") continue;
       if (now - presence.lastSeenAt > DISCONNECT_THRESHOLD_MS) {
         presence.status = "disconnected";
+        changed = true;
       } else {
         anyStillConnected = true;
       }
     }
 
-    await this.#persist(state);
+    // The common case is a tick where nobody actually crossed the
+    // disconnect threshold -- skip the full-state write when so, since
+    // nothing observable changed.
+    if (changed) {
+      await this.#persist(state);
+    }
 
     if (anyStillConnected) {
       await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
+    } else {
+      // Mirrors the fact that no alarm remains pending -- the next
+      // heartbeat/claim/read/write call must re-schedule one itself.
+      this.#alarmScheduled = false;
     }
   }
 }

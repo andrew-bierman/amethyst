@@ -7,28 +7,29 @@
  * response.
  *
  * Both reject before touching any SectionDO or opening any WebSocket when
- * `callerAgentId` isn't a collaborator on the document (R15): each calls the
- * coordinator's `assertCollaborator` RPC method first, which is a
- * side-effect-free check (no presence touch, no persist) so it's safe to use
- * purely as a gate.
+ * `docId` isn't a known document or `callerAgentId` isn't a collaborator on
+ * it (R15): each calls `assertAccessible` first, which is a side-effect-free
+ * check (no presence touch, no persist) so it's safe to use purely as a gate.
  */
 
 import type { Env } from "../../types.ts";
 import type { ChangeNotification } from "../../durable-objects/section-do.ts";
+import { sectionDoName } from "../../durable-objects/section-routing.ts";
+import { assertKnownDocument } from "./shared.ts";
 
 export type { ChangeNotification } from "../../durable-objects/section-do.ts";
 
-/** `${docId}:${sectionId}` naming convention for routing to a SectionDO instance (KTD2), matching the coordinator's own `#sectionDoName`. */
-function sectionDoName(docId: string, sectionId: string): string {
-  return `${docId}:${sectionId}`;
-}
-
 /**
- * Verifies `callerAgentId` is a collaborator on `docId` (R15), throwing
- * (via the coordinator's own `NotCollaboratorError`, propagated across the
- * RPC boundary) before any SectionDO or WebSocket is touched.
+ * Verifies `docId` is a known document (`DocumentNotFoundError` otherwise)
+ * and that `callerAgentId` is a collaborator on it (`NotCollaboratorError`
+ * otherwise, via the coordinator's own check, propagated across the RPC
+ * boundary) before any SectionDO or WebSocket is touched -- matching the
+ * same two-step gate every other tool module (`documents.ts`, `sections.ts`,
+ * `coordination.ts`) applies via `assertKnownDocument` before proxying to
+ * the coordinator.
  */
-async function assertCollaborator(env: Env, docId: string, callerAgentId: string): Promise<void> {
+async function assertAccessible(env: Env, docId: string, callerAgentId: string): Promise<void> {
+  await assertKnownDocument(env, docId);
   const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
   await coordinator.assertCollaborator(callerAgentId);
 }
@@ -120,7 +121,7 @@ export async function subscribe(
   sectionId: string,
   callerAgentId: string,
 ): Promise<AsyncIterable<ChangeNotification>> {
-  await assertCollaborator(env, docId, callerAgentId);
+  await assertAccessible(env, docId, callerAgentId);
 
   const stub = env.SECTION_DO.getByName(sectionDoName(docId, sectionId));
   const response = await stub.fetch("https://section-do/subscribe", {
@@ -149,7 +150,7 @@ export async function getDiffSince(
   version: string,
   callerAgentId: string,
 ): Promise<string> {
-  await assertCollaborator(env, docId, callerAgentId);
+  await assertAccessible(env, docId, callerAgentId);
 
   const stub = env.SECTION_DO.getByName(sectionDoName(docId, sectionId));
   return stub.diffSince(version);

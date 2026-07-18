@@ -27,15 +27,6 @@ export function decodeVersion(baseVersion: BaseVersion): Y.Snapshot {
   return Y.decodeSnapshot(baseVersion);
 }
 
-/** Structural equality between two `BaseVersion` tokens. */
-export function versionsEqual(a: BaseVersion, b: BaseVersion): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 /**
  * Structural "is `candidate` at least as recent as `floor`" check (U8/KTD6).
  *

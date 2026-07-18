@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getDiffSince, subscribe } from "../../src/mcp/tools/change-awareness.ts";
+import { REGISTRY_NAME } from "../../src/mcp/tools/shared.ts";
 
 let counter = 0;
 
@@ -8,6 +9,18 @@ let counter = 0;
 function freshDocId(): string {
   counter += 1;
   return `test-doc-${counter}`;
+}
+
+/**
+ * Registers `docId` in the registry (`assertKnownDocument`'s source of
+ * truth), matching what `create_document` does in production. Required
+ * because these tests exercise `change-awareness.ts` directly against a
+ * coordinator DO they set up by hand, bypassing `documents.ts`'s
+ * `createDocument` -- without this, every call here would fail
+ * `DocumentNotFoundError` before ever reaching the collaborator check.
+ */
+async function registerDoc(docId: string, creatorAgentId: string): Promise<void> {
+  await env.REGISTRY_DO.getByName(REGISTRY_NAME).registerDocument(docId, "Test document", creatorAgentId);
 }
 
 /**
@@ -33,6 +46,7 @@ async function expectRejection(promise: Promise<unknown>): Promise<Error> {
 describe("change-awareness MCP tool handlers (U6)", () => {
   it("subscribing to a section, then updating it, delivers a notification with the correct diff", async () => {
     const docId = freshDocId();
+    await registerDoc(docId, "agent-a");
     const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
     await coordinator.addCollaborator("agent-a", "agent-a");
     const section = await coordinator.createSection("Section", undefined, "agent-a");
@@ -59,6 +73,7 @@ describe("change-awareness MCP tool handlers (U6)", () => {
 
   it("getDiffSince called with the pre-update version returns exactly that update's diff", async () => {
     const docId = freshDocId();
+    await registerDoc(docId, "agent-a");
     const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
     await coordinator.addCollaborator("agent-a", "agent-a");
     const section = await coordinator.createSection("Section", undefined, "agent-a");
@@ -72,6 +87,7 @@ describe("change-awareness MCP tool handlers (U6)", () => {
 
   it("getDiffSince called with the current version returns an empty diff, not an error", async () => {
     const docId = freshDocId();
+    await registerDoc(docId, "agent-a");
     const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
     await coordinator.addCollaborator("agent-a", "agent-a");
     const section = await coordinator.createSection("Section", undefined, "agent-a");
@@ -90,6 +106,7 @@ describe("change-awareness MCP tool handlers (U6)", () => {
 
   it("two subscribers on the same section both receive the same update notification", async () => {
     const docId = freshDocId();
+    await registerDoc(docId, "agent-a");
     const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
     await coordinator.addCollaborator("agent-a", "agent-a");
     await coordinator.addCollaborator("agent-b", "agent-a");
@@ -113,8 +130,23 @@ describe("change-awareness MCP tool handlers (U6)", () => {
   });
 
   describe("collaborator enforcement (R15)", () => {
+    it("rejects subscribe and getDiffSince against an unregistered docId with DocumentNotFoundError, not NotCollaboratorError", async () => {
+      const docId = freshDocId(); // deliberately never registered
+      const spy = vi.spyOn(env.SECTION_DO, "getByName");
+      try {
+        const subscribeErr = await expectRejection(subscribe(env, docId, "any-section", "agent-a"));
+        expect(subscribeErr.name).toBe("DocumentNotFoundError");
+        const diffErr = await expectRejection(getDiffSince(env, docId, "any-section", "irrelevant", "agent-a"));
+        expect(diffErr.name).toBe("DocumentNotFoundError");
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it("rejects subscribe for a non-collaborator before opening any WebSocket to the SectionDO", async () => {
       const docId = freshDocId();
+      await registerDoc(docId, "agent-a");
       const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
       await coordinator.addCollaborator("agent-a", "agent-a");
       const section = await coordinator.createSection("Section", undefined, "agent-a");
@@ -131,6 +163,7 @@ describe("change-awareness MCP tool handlers (U6)", () => {
 
     it("rejects getDiffSince for a non-collaborator before touching the SectionDO", async () => {
       const docId = freshDocId();
+      await registerDoc(docId, "agent-a");
       const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
       await coordinator.addCollaborator("agent-a", "agent-a");
       const section = await coordinator.createSection("Section", undefined, "agent-a");
