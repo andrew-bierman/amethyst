@@ -5,12 +5,15 @@ import { markdownSchema, parseMarkdown, renderMarkdownDoc } from "../../src/crdt
 import { recreateTransform } from "../../src/crdt/recreate-transform.ts";
 import {
   applyMarkdown,
+  compactSectionDoc,
   createSectionDoc,
   diffSince,
+  encodeSectionDoc,
   getBaseVersion,
   getLiveDoc,
   renderMarkdown,
 } from "../../src/crdt/section-doc.ts";
+import { isAtLeastAsRecentAs } from "../../src/crdt/state-vector.ts";
 
 // ---------------------------------------------------------------------------
 // Smoke test -- run FIRST, per the plan's Execution note. This validates the
@@ -331,5 +334,74 @@ describe("section-doc: diffSince", () => {
     applyMarkdown(section, base, "Line one.\n\nLine two.");
     const diff = diffSince(section, base);
     expect(diff).toMatch(/\+.*Line two/);
+  });
+});
+
+describe("section-doc: compactSectionDoc (KTD6/U8 retention-window compaction)", () => {
+  it("reduces encoded size after many edits while leaving current content unchanged", () => {
+    const section = createSectionDoc("Paragraph zero.");
+    let base = getBaseVersion(section);
+
+    // Enough churn (repeated whole-paragraph replacement, which deletes the
+    // old paragraph and inserts a new one each time) to accumulate a
+    // meaningful amount of tombstone history.
+    for (let i = 1; i <= 200; i++) {
+      base = applyMarkdown(section, base, `Paragraph ${i}.`);
+    }
+
+    const sizeBeforeCompaction = encodeSectionDoc(section).length;
+    const contentBeforeCompaction = renderMarkdown(section);
+
+    // Compact everything up through the CURRENT version -- the boundary
+    // used here is the most permissive one (the current baseVersion itself
+    // still dominates it, per isAtLeastAsRecentAs), so nothing valid is
+    // lost.
+    const compacted = compactSectionDoc(section, base);
+
+    expect(renderMarkdown(compacted)).toBe(contentBeforeCompaction);
+    expect(encodeSectionDoc(compacted).length).toBeLessThan(sizeBeforeCompaction);
+  });
+
+  it("a baseVersion at or after the retention boundary still reconstructs correctly post-compaction", () => {
+    const section = createSectionDoc("Line one.\n\nLine two.\n\nLine three.");
+    const boundary = getBaseVersion(section); // compaction boundary: doc creation time
+
+    // More edits happen AFTER the boundary -- these must survive compaction
+    // with full fidelity, since any baseVersion from here forward dominates
+    // the boundary.
+    let v = boundary;
+    v = applyMarkdown(section, v, "Line one UPDATED.\n\nLine two.\n\nLine three.");
+    const midVersion = v; // captured strictly after the boundary
+    v = applyMarkdown(section, v, "Line one UPDATED.\n\nLine two UPDATED.\n\nLine three.");
+
+    const compacted = compactSectionDoc(section, boundary);
+
+    expect(isAtLeastAsRecentAs(midVersion, boundary)).toBe(true);
+    // diffSince against a post-boundary version must still see exactly what
+    // changed since it -- no silently-dropped content.
+    const diff = diffSince(compacted, midVersion);
+    expect(diff).toMatch(/\+.*Line two UPDATED/);
+    // "Line one UPDATED" was already present as of midVersion, so it must
+    // appear only as unchanged context (a "  " line), never a "+"/"-" line.
+    expect(diff).not.toMatch(/^[+-].*Line one UPDATED/m);
+
+    // A further write anchored to a post-boundary version still merges
+    // correctly against the compacted doc.
+    applyMarkdown(compacted, midVersion, "Line one UPDATED.\n\nLine two.\n\nLine three.\n\nLine four (new).");
+    const result = renderMarkdown(compacted);
+    expect(result).toContain("Line one UPDATED.");
+    expect(result).toContain("Line two UPDATED.");
+    expect(result).toContain("Line four (new).");
+  });
+
+  it("isAtLeastAsRecentAs correctly flags a version captured before the retention boundary as stale", () => {
+    const section = createSectionDoc("Original content.");
+    const staleBase = getBaseVersion(section); // captured before any of the edits below
+
+    applyMarkdown(section, staleBase, "Edit one.");
+    const boundary = getBaseVersion(section); // compaction boundary is now AFTER staleBase
+
+    expect(isAtLeastAsRecentAs(staleBase, boundary)).toBe(false);
+    expect(isAtLeastAsRecentAs(boundary, boundary)).toBe(true); // inclusive: the boundary itself is always valid
   });
 });

@@ -87,6 +87,63 @@ export function decodeSectionDoc(update: Uint8Array): SectionDoc {
   return { ydoc, fragment };
 }
 
+/**
+ * Compact a section's history down to a bounded retention window (KTD6/U8).
+ *
+ * Yjs's tombstone garbage collection is all-or-nothing per pass: a `gc:
+ * true` doc discards content for EVERY item currently marked deleted, not
+ * just ones older than some cutoff. To get a genuine bounded *retention
+ * window* -- rather than "no history at all" (breaks `applyMarkdown`'s
+ * base-versioned merge) or "unbounded history forever" (the storage-growth
+ * problem this unit exists to fix) -- this function:
+ *
+ *  1. Reconstructs the doc exactly as it existed at `retentionBoundary`
+ *     into a FRESH `gc: true` doc. Integrating that snapshot's structs runs
+ *     Yjs's normal GC pass over them, permanently discarding the content of
+ *     anything already deleted by that point (only their tombstone
+ *     placeholders remain -- sufficient for position/clock bookkeeping,
+ *     never needed for content).
+ *  2. Re-applies everything the LIVE doc has done since `retentionBoundary`
+ *     on top, with GC switched back off first -- so every deletion that
+ *     happened at-or-after the boundary keeps its full tombstone history
+ *     (recoverable), while only history strictly older than the boundary is
+ *     reclaimed.
+ *
+ * Correctness argument: reconstructing any version `v` only ever needs (a)
+ * the content of items not-yet-deleted as of `v`, and (b) the mere FACT
+ * (never the content) of items already deleted as of `v`. Deletions are
+ * permanent and monotonic in Yjs, so any item deleted at-or-before
+ * `retentionBoundary` is ALSO deleted as of every `v` that is at-or-after
+ * `retentionBoundary` -- meaning its content is never needed to reconstruct
+ * such a `v`, and discarding it here is safe for every version this
+ * function is meant to keep serving.
+ *
+ * This is exactly why callers MUST reject (or clamp) any `baseVersion` that
+ * does not dominate `retentionBoundary` (`isAtLeastAsRecentAs` in
+ * `state-vector.ts`) BEFORE calling `applyMarkdown`/`diffSince` against a
+ * compacted section: Yjs has no way to signal "this snapshot needed content
+ * that's been GC'd" -- a GC'd item just silently renders as absent, so an
+ * out-of-window request would return an incomplete result rather than an
+ * error. See `src/durable-objects/section-do.ts` for where that check and
+ * this function's periodic invocation (via the Alarms API) live.
+ */
+export function compactSectionDoc(section: SectionDoc, retentionBoundary: BaseVersion): SectionDoc {
+  const boundarySnapshot = decodeVersion(retentionBoundary);
+  const boundaryDoc = Y.createDocFromSnapshot(section.ydoc, boundarySnapshot, new Y.Doc({ gc: true }));
+
+  // Bring the compacted doc up to the live doc's current state. Computed
+  // AFTER the GC pass above (via boundaryDoc's own resulting state vector,
+  // which mirrors `retentionBoundary`'s), so this update carries exactly
+  // what's new since the boundary -- applied with GC off, so it's retained
+  // with full tombstone history rather than being GC'd again immediately.
+  const sinceBoundary = Y.encodeStateAsUpdate(section.ydoc, Y.encodeStateVector(boundaryDoc));
+  boundaryDoc.gc = false;
+  Y.applyUpdate(boundaryDoc, sinceBoundary);
+
+  const fragment = boundaryDoc.getXmlFragment(XML_FRAGMENT_KEY);
+  return { ydoc: boundaryDoc, fragment };
+}
+
 /** Reconstruct the section's live ProseMirror doc, plus a fresh y-prosemirror
  * binding `meta` (mapping) describing it -- needed by `updateYFragment`. */
 function initLiveDoc(section: SectionDoc): { doc: Node; meta: BindingMetadata } {

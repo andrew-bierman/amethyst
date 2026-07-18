@@ -35,3 +35,27 @@ export function versionsEqual(a: BaseVersion, b: BaseVersion): boolean {
   }
   return true;
 }
+
+/**
+ * Structural "is `candidate` at least as recent as `floor`" check (U8/KTD6).
+ *
+ * True iff, for every client present in `floor`'s state vector, `candidate`
+ * has seen at least as much of that client's history (`candidate`'s clock
+ * for that client is `>= floor`'s). A single document's state vector grows
+ * monotonically per client over its history, so this dominance relation is
+ * exactly the test for "was `candidate` captured at-or-after `floor`" --
+ * used to decide whether a caller-presented `baseVersion` is still within
+ * the section's compaction retention window, since Yjs itself gives no
+ * other way to detect that reconstructing an out-of-window version would
+ * silently return incomplete content (see `compactSectionDoc` in
+ * `section-doc.ts` for the full correctness argument).
+ */
+export function isAtLeastAsRecentAs(candidate: BaseVersion, floor: BaseVersion): boolean {
+  const candidateSv = Y.decodeSnapshot(candidate).sv;
+  const floorSv = Y.decodeSnapshot(floor).sv;
+  for (const [clientId, floorClock] of floorSv) {
+    const candidateClock = candidateSv.get(clientId) ?? 0;
+    if (candidateClock < floorClock) return false;
+  }
+  return true;
+}

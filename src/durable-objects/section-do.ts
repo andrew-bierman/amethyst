@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../types.ts";
 import {
   applyMarkdown,
+  compactSectionDoc,
   createSectionDoc,
   decodeSectionDoc,
   diffSince as diffSinceSection,
@@ -10,10 +11,91 @@ import {
   renderMarkdown,
   type SectionDoc,
 } from "../crdt/section-doc.ts";
-import type { BaseVersion } from "../crdt/state-vector.ts";
+import { isAtLeastAsRecentAs, type BaseVersion } from "../crdt/state-vector.ts";
 
-/** The DO storage key the section's full encoded Yjs state is persisted under. */
-const STORAGE_KEY = "ydoc-state";
+/**
+ * The DO storage key the section's full encoded Yjs state is persisted
+ * under. Exported (matching `document-coordinator-do.ts`'s `STORAGE_KEY`
+ * convention) so tests can inspect the persisted blob's size directly via
+ * the Workers-pool test harness's `runInDurableObject` -- e.g. to verify
+ * `alarm()`'s compaction actually shrinks storage. Not part of the RPC
+ * surface.
+ */
+export const STORAGE_KEY = "ydoc-state";
+
+/**
+ * The DO storage key the section's current compaction retention floor is
+ * persisted under (KTD6/U8) -- see the class doc comment's "Persistence
+ * hardening" section for the full design. `undefined`/absent means no
+ * compaction has run yet, so every `baseVersion` since doc creation is still
+ * valid.
+ */
+const RETENTION_FLOOR_KEY = "retention-floor";
+
+/**
+ * The DO storage key a checkpoint snapshot, captured at the END of one
+ * compaction alarm tick, is persisted under -- to be PROMOTED into the
+ * active retention floor (and used as that tick's compaction boundary) at
+ * the NEXT tick. This one-tick delay is what gives every `baseVersion` a
+ * guaranteed minimum retention window (see `RETENTION_WINDOW_MS`'s doc
+ * comment).
+ */
+const PENDING_CHECKPOINT_KEY = "pending-compaction-checkpoint";
+
+/**
+ * Compaction cadence AND the guaranteed minimum retention window for any
+ * `baseVersion` (KTD6/U8).
+ *
+ * Design: the alarm fires every `RETENTION_WINDOW_MS` and (1) promotes the
+ * checkpoint captured at the PREVIOUS tick into the active retention floor,
+ * physically compacting (`compactSectionDoc`) everything older than it, then
+ * (2) captures a fresh checkpoint to be promoted at the NEXT tick. This
+ * one-tick delay (rather than compacting up to "now" on every tick) is
+ * load-bearing: with ticks at T0, T1=T0+W, T2=T1+W, ..., a `baseVersion`
+ * captured at any time `t` in `[Tk, Tk+1)` dominates checkpoint `Tk` (state
+ * vectors only grow over a single doc's history), so it survives being
+ * rejected until the floor advances past what it dominates -- which first
+ * happens at tick `Tk+2` (when the floor advances from checkpoint `Tk` to
+ * checkpoint `Tk+1`, which a `t < Tk+1` capture does not necessarily
+ * dominate). That gives a retention duration of `Tk+2 - t`, which ranges
+ * from `W` (worst case, `t` just before `Tk+1`) to just under `2*W` (best
+ * case, `t` just after `Tk`) -- i.e. EVERY `baseVersion`, regardless of when
+ * in the cycle it was captured, is guaranteed valid for at least `W`.
+ *
+ * R4 requires surviving "at least 5 minutes offline" with margin. At 30
+ * minutes, `W` is 6x that floor, comfortably covering clock drift, slow
+ * reconnect/retry logic, and a graceful buffer before an agent's edit is
+ * ever rejected as stale -- while still bounding accumulated tombstone
+ * history to a small, fixed multiple of 30 minutes' worth of edits (not the
+ * "days to weeks" of unbounded growth R13 flags), independent of how long
+ * the document has existed.
+ */
+const RETENTION_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Thrown by `updateMarkdown`/`diffSince` when the caller's `baseVersion`
+ * predates the section's current compaction retention floor (KTD6/U8).
+ *
+ * Chosen over silently clamping to the oldest still-retained version: this
+ * merge's whole correctness property (KTD3) rests on diffing against
+ * EXACTLY the version the calling agent actually read -- clamping would
+ * silently rebase the agent's diff onto a version it never saw, which can
+ * misrepresent the agent's intent (e.g. an edit meant to *replace* content
+ * the agent still believes is present could be computed against a
+ * different, already-changed base and produce a nonsensical merge). A
+ * clean, explicit error that tells the agent to re-read and retry is a
+ * trivial, safe recovery path for what should be a rare edge case in
+ * practice, given `RETENTION_WINDOW_MS`'s margin over R4's 5-minute bound.
+ */
+export class BaseVersionTooStaleError extends Error {
+  constructor() {
+    super(
+      "This section's baseVersion is older than the retention window and can no longer be reconstructed. " +
+        "Re-read the section (read_section) and retry with its current baseVersion.",
+    );
+    this.name = "BaseVersionTooStaleError";
+  }
+}
 
 /**
  * Encode a `BaseVersion` (an opaque `Uint8Array` token per KTD3) as a
@@ -64,11 +146,26 @@ export interface ChangeNotification {
  * any RPC method runs -- this covers both cold starts and post-hibernation
  * wake-ups (the DO runtime re-runs the constructor in both cases).
  *
- * Persistence is intentionally simple for U3: the full encoded Yjs state
- * (`encodeSectionDoc`, i.e. `Y.encodeStateAsUpdate`) is written to a single
- * storage key after every successful `updateMarkdown`. The snapshot+compact
- * optimization from KTD6 (bounding storage growth over "days to weeks" of
- * edits) is explicitly U8's job, not this unit's.
+ * Persistence: the full encoded Yjs state (`encodeSectionDoc`, i.e.
+ * `Y.encodeStateAsUpdate`) is written to a single storage key after every
+ * successful `updateMarkdown` (U3). KTD6's bounded-growth compaction (U8)
+ * runs on a separate cadence, driven by the Durable Objects Alarms API: see
+ * `RETENTION_WINDOW_MS`'s doc comment for the full retention-window design,
+ * and `alarm()` for the compaction routine itself. Compaction and
+ * `updateMarkdown` are never concurrent WITHIN one instance -- this class
+ * relies explicitly on the Durable Objects runtime's guarantee that a
+ * single instance processes one request (RPC call or alarm invocation) to
+ * completion before starting the next, so there is no window in which
+ * `alarm()` could swap out `#section` out from under an in-flight
+ * `updateMarkdown` (or vice versa). No additional locking is implemented
+ * because none is needed under that guarantee -- `document-coordinator-do.ts`'s
+ * presence-sweep alarm relies on the same guarantee for its own
+ * read-modify-write storage access.
+ *
+ * Any `baseVersion` older than the current retention floor is rejected with
+ * `BaseVersionTooStaleError` (see that class's doc comment for why rejection
+ * was chosen over silently clamping to the oldest retained version) rather
+ * than risking a silently-incomplete reconstruction.
  *
  * U6 adds a narrow, ONE-WAY server-push WebSocket channel: `fetch` accepts a
  * WebSocket upgrade and, on every successful `updateMarkdown`, broadcasts a
@@ -91,6 +188,8 @@ export interface ChangeNotification {
  */
 export class SectionDurableObject extends DurableObject<Env> {
   #section: SectionDoc | undefined;
+  /** The section's current compaction retention floor (KTD6/U8); `undefined` until the first compaction ever runs. */
+  #retentionFloor: BaseVersion | undefined;
   #ready: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -101,6 +200,8 @@ export class SectionDurableObject extends DurableObject<Env> {
     this.#ready = ctx.blockConcurrencyWhile(async () => {
       const stored = await ctx.storage.get<Uint8Array>(STORAGE_KEY);
       this.#section = stored ? decodeSectionDoc(stored) : createSectionDoc("");
+      this.#retentionFloor = await ctx.storage.get<BaseVersion>(RETENTION_FLOOR_KEY);
+      await this.#ensureCompactionAlarmScheduled();
     });
   }
 
@@ -113,6 +214,37 @@ export class SectionDurableObject extends DurableObject<Env> {
 
   async #persist(section: SectionDoc): Promise<void> {
     await this.ctx.storage.put(STORAGE_KEY, encodeSectionDoc(section));
+  }
+
+  /**
+   * Schedules the compaction alarm (KTD6/U8) if one isn't already pending.
+   * Called on every hydration (cold start/hibernation wake) so a section
+   * that's never had an alarm fire yet (brand new, or restored from
+   * pre-U8 storage) still gets one scheduled, matching the pattern
+   * `document-coordinator-do.ts` uses for its presence-sweep alarm. Unlike
+   * that sweep, this alarm always reschedules itself indefinitely (see
+   * `alarm()`) rather than lapsing when the section goes quiet -- a
+   * compaction tick on an inactive section is cheap (nothing to compact),
+   * and always-scheduled is simpler to reason about than activity-gated.
+   */
+  async #ensureCompactionAlarmScheduled(): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null) {
+      await this.ctx.storage.setAlarm(Date.now() + RETENTION_WINDOW_MS);
+    }
+  }
+
+  /**
+   * Throws `BaseVersionTooStaleError` if `baseVersion` predates the current
+   * retention floor (KTD6/U8). A no-op until the first compaction has ever
+   * run (`#retentionFloor` is `undefined`), since nothing has been
+   * compacted away yet -- every version since doc creation is still valid.
+   */
+  #assertBaseVersionFresh(baseVersion: BaseVersion): void {
+    if (this.#retentionFloor === undefined) return;
+    if (!isAtLeastAsRecentAs(baseVersion, this.#retentionFloor)) {
+      throw new BaseVersionTooStaleError();
+    }
   }
 
   /** Returns the section's current content and version. */
@@ -132,12 +264,15 @@ export class SectionDurableObject extends DurableObject<Env> {
    */
   async updateMarkdown(newMarkdown: string, baseVersion: string): Promise<SectionSnapshot> {
     const section = await this.#getSection();
+    const decodedBaseVersion = decodeBaseVersion(baseVersion);
+    this.#assertBaseVersionFresh(decodedBaseVersion);
+
     // Captured BEFORE applying this write, so the broadcast diff (below)
     // covers exactly this update -- not the (possibly much staler) version
     // the caller itself last read.
     const previousVersion = getBaseVersion(section);
 
-    applyMarkdown(section, decodeBaseVersion(baseVersion), newMarkdown);
+    applyMarkdown(section, decodedBaseVersion, newMarkdown);
     await this.#persist(section);
 
     const snapshot: SectionSnapshot = {
@@ -151,7 +286,9 @@ export class SectionDurableObject extends DurableObject<Env> {
   /** Markdown-level unified diff of what changed since `baseVersion` (KTD5). */
   async diffSince(baseVersion: string): Promise<string> {
     const section = await this.#getSection();
-    return diffSinceSection(section, decodeBaseVersion(baseVersion));
+    const decodedBaseVersion = decodeBaseVersion(baseVersion);
+    this.#assertBaseVersionFresh(decodedBaseVersion);
+    return diffSinceSection(section, decodedBaseVersion);
   }
 
   /**
@@ -209,5 +346,45 @@ export class SectionDurableObject extends DurableObject<Env> {
   /** Hibernation API cleanup hook; there's no additional per-socket state to release. */
   override webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {
     ws.close();
+  }
+
+  /**
+   * Compaction tick (KTD6/U8), invoked by the Durable Objects Alarms API
+   * every `RETENTION_WINDOW_MS`. See that constant's doc comment for the
+   * full two-phase (checkpoint-then-promote) design and its retention-
+   * window guarantee.
+   *
+   * Per this class's own doc comment: relies on the Durable Objects
+   * single-instance-processes-one-request-at-a-time guarantee for safety
+   * against an in-flight `updateMarkdown` -- this method freely reads and
+   * replaces `#section`/persisted storage without any additional locking.
+   */
+  override async alarm(): Promise<void> {
+    const section = await this.#getSection();
+    const now = Date.now();
+
+    const pending = await this.ctx.storage.get<BaseVersion>(PENDING_CHECKPOINT_KEY);
+    if (pending !== undefined) {
+      // Promote the checkpoint captured at the PREVIOUS tick into the
+      // active retention floor, physically compacting everything older
+      // than it out of the live doc.
+      const compacted = compactSectionDoc(section, pending);
+      this.#section = compacted;
+      this.#retentionFloor = pending;
+      await this.ctx.storage.put(STORAGE_KEY, encodeSectionDoc(compacted));
+      await this.ctx.storage.put(RETENTION_FLOOR_KEY, pending);
+    }
+
+    // Capture a fresh checkpoint now, to be promoted (and used as the next
+    // compaction's boundary) at the NEXT tick, `RETENTION_WINDOW_MS` from
+    // now.
+    const freshCheckpoint = getBaseVersion(this.#section!);
+    await this.ctx.storage.put(PENDING_CHECKPOINT_KEY, freshCheckpoint);
+
+    // Unlike the presence sweep in `document-coordinator-do.ts`, this alarm
+    // always reschedules itself -- compaction needs to keep running for as
+    // long as the section exists, not just while some transient condition
+    // (a connected agent) holds.
+    await this.ctx.storage.setAlarm(now + RETENTION_WINDOW_MS);
   }
 }
