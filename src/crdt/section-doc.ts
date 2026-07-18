@@ -63,6 +63,30 @@ export function getBaseVersion(section: SectionDoc): BaseVersion {
   return captureVersion(section.ydoc);
 }
 
+/**
+ * Serialize a section's full Yjs state for durable storage (KTD6/U3). This is
+ * a complete encoded update (`Y.encodeStateAsUpdate`), not a snapshot -- it
+ * includes tombstone history, which `reconstructAtVersion` needs to remain
+ * valid (see `createSectionDoc`'s GC note).
+ */
+export function encodeSectionDoc(section: SectionDoc): Uint8Array {
+  return Y.encodeStateAsUpdate(section.ydoc);
+}
+
+/**
+ * Reconstruct a `SectionDoc` from a previously `encodeSectionDoc`-produced
+ * update. Unlike `createSectionDoc`, this does NOT seed any content -- the
+ * encoded update already fully describes the fragment's history, and
+ * applying it to a freshly-seeded doc would merge two independent sets of
+ * inserts instead of restoring the original one.
+ */
+export function decodeSectionDoc(update: Uint8Array): SectionDoc {
+  const ydoc = new Y.Doc({ gc: false });
+  Y.applyUpdate(ydoc, update);
+  const fragment = ydoc.getXmlFragment(XML_FRAGMENT_KEY);
+  return { ydoc, fragment };
+}
+
 /** Reconstruct the section's live ProseMirror doc, plus a fresh y-prosemirror
  * binding `meta` (mapping) describing it -- needed by `updateYFragment`. */
 function initLiveDoc(section: SectionDoc): { doc: Node; meta: BindingMetadata } {
