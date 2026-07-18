@@ -1,7 +1,5 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { createDocument } from "../../src/mcp/tools/documents.ts";
-import { createSection, readSection, updateSection } from "../../src/mcp/tools/sections.ts";
 import {
   claimSection,
   getAwarenessState,
@@ -9,6 +7,8 @@ import {
   readClaims,
   releaseSection,
 } from "../../src/mcp/tools/coordination.ts";
+import { createDocument } from "../../src/mcp/tools/documents.ts";
+import { createSection, readSection, updateSection } from "../../src/mcp/tools/sections.ts";
 
 async function expectRejection(promise: Promise<unknown>): Promise<Error> {
   let error: unknown;
@@ -30,7 +30,14 @@ describe("coordination.ts MCP tool handlers (U7)", () => {
     expect(claims[0]).toMatchObject({ sectionId: section.sectionId, agentId: "agent-a" });
 
     const read = await readSection(env, doc.docId, section.sectionId, "agent-a");
-    const updated = await updateSection(env, doc.docId, section.sectionId, "Claimed and edited.", read.baseVersion, "agent-a");
+    const updated = await updateSection(
+      env,
+      doc.docId,
+      section.sectionId,
+      "Claimed and edited.",
+      read.baseVersion,
+      "agent-a",
+    );
     expect(updated.markdown).toBe("Claimed and edited.");
 
     await releaseSection(env, doc.docId, section.sectionId, "agent-a");
@@ -46,7 +53,14 @@ describe("coordination.ts MCP tool handlers (U7)", () => {
     await claimSection(env, doc.docId, section.sectionId, "agent-a");
 
     const read = await readSection(env, doc.docId, section.sectionId, "agent-b");
-    const updated = await updateSection(env, doc.docId, section.sectionId, "Written by B.", read.baseVersion, "agent-b");
+    const updated = await updateSection(
+      env,
+      doc.docId,
+      section.sectionId,
+      "Written by B.",
+      read.baseVersion,
+      "agent-b",
+    );
     expect(updated.markdown).toBe("Written by B.");
 
     const claims = await readClaims(env, doc.docId, "agent-a");

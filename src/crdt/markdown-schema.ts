@@ -30,13 +30,13 @@
 
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
-import { Schema, type Node as PMNode } from "prosemirror-model";
 import {
   MarkdownParser,
   MarkdownSerializer,
   MarkdownSerializerState,
   type ParseSpec,
 } from "prosemirror-markdown";
+import { type Node as PMNode, Schema } from "prosemirror-model";
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -221,17 +221,15 @@ function containerRule(
   return true;
 }
 
-function taskListMarkerRule(state: {
-  tokens: Token[];
-}): void {
+function taskListMarkerRule(state: { tokens: Token[] }): void {
   const tokens = state.tokens;
   for (let i = 0; i < tokens.length; i++) {
     const openTok = tokens[i]!;
     if (openTok.type !== "list_item_open") continue;
     const paraTok = tokens[i + 1];
     const inlineTok = tokens[i + 2];
-    if (!paraTok || paraTok.type !== "paragraph_open") continue;
-    if (!inlineTok || inlineTok.type !== "inline") continue;
+    if (paraTok?.type !== "paragraph_open") continue;
+    if (inlineTok?.type !== "inline") continue;
     const match = /^\[( |x|X)\]\s(.*)$/s.exec(inlineTok.content);
     if (!match) continue;
     const checked = match[1] !== " ";
@@ -253,8 +251,9 @@ function createTokenizer(): MarkdownIt {
 // ---------------------------------------------------------------------------
 
 function listIsTight(tokens: Token[], i: number): boolean {
-  while (++i < tokens.length) {
-    if (tokens[i]!.type !== "list_item_open") return !!tokens[i]!.hidden;
+  let index = i;
+  while (++index < tokens.length) {
+    if (tokens[index]!.type !== "list_item_open") return !!tokens[index]!.hidden;
   }
   return false;
 }
@@ -306,7 +305,7 @@ const parserTokens: { [type: string]: ParseSpec } = {
     getAttrs: (tok) => ({
       src: tok.attrGet("src"),
       title: tok.attrGet("title") || null,
-      alt: (tok.children && tok.children[0] && tok.children[0].content) || null,
+      alt: tok.children?.[0]?.content || null,
     }),
   },
   hardbreak: { node: "hard_break" },
@@ -393,15 +392,15 @@ export const markdownSerializer = new MarkdownSerializer(
     },
     code_block(state, node) {
       const backticks = node.textContent.match(/`{3,}/gm);
-      const fence = backticks ? (backticks.sort().slice(-1)[0] as string) + "`" : "```";
-      state.write(fence + (node.attrs.params || "") + "\n");
+      const fence = backticks ? `${backticks.sort().slice(-1)[0] as string}\`` : "```";
+      state.write(`${fence + (node.attrs.params || "")}\n`);
       state.text(node.textContent, false);
       state.write("\n");
       state.write(fence);
       state.closeBlock(node);
     },
     heading(state, node) {
-      state.write(state.repeat("#", node.attrs.level as number) + " ");
+      state.write(`${state.repeat("#", node.attrs.level as number)} `);
       state.renderInline(node, false);
       state.closeBlock(node);
     },
@@ -414,7 +413,7 @@ export const markdownSerializer = new MarkdownSerializer(
         const item = node.child(i);
         const checked = item.attrs.checked;
         const marker = checked === true ? "[x] " : checked === false ? "[ ] " : "";
-        return "* " + marker;
+        return `* ${marker}`;
       });
     },
     ordered_list(state, node) {
@@ -426,7 +425,7 @@ export const markdownSerializer = new MarkdownSerializer(
         const checked = item.attrs.checked;
         const marker = checked === true ? "[x] " : checked === false ? "[ ] " : "";
         const nStr = String(start + i);
-        return state.repeat(" ", maxW - nStr.length) + nStr + ". " + marker;
+        return `${state.repeat(" ", maxW - nStr.length) + nStr}. ${marker}`;
       });
     },
     list_item(state, node) {
@@ -442,7 +441,7 @@ export const markdownSerializer = new MarkdownSerializer(
           state.esc((node.attrs.alt as string) || "") +
           "](" +
           (node.attrs.src as string).replace(/[()]/g, "\\$&") +
-          (node.attrs.title ? ' "' + (node.attrs.title as string).replace(/"/g, '\\"') + '"' : "") +
+          (node.attrs.title ? ` "${(node.attrs.title as string).replace(/"/g, '\\"')}"` : "") +
           ")",
       );
     },
@@ -456,7 +455,9 @@ export const markdownSerializer = new MarkdownSerializer(
     },
     table(state, node) {
       const rows: PMNode[] = [];
-      node.forEach((row) => rows.push(row));
+      node.forEach((row) => {
+        rows.push(row);
+      });
       rows.forEach((row, rowIndex) => {
         const cells: string[] = [];
         const aligns: (string | null)[] = [];
@@ -464,10 +465,10 @@ export const markdownSerializer = new MarkdownSerializer(
           cells.push(cellText(cell));
           aligns.push((cell.attrs.alignment as string | null) ?? null);
         });
-        state.write("| " + cells.join(" | ") + " |");
+        state.write(`| ${cells.join(" | ")} |`);
         state.ensureNewLine();
         if (rowIndex === 0) {
-          state.write("| " + aligns.map(alignMarkup).join(" | ") + " |");
+          state.write(`| ${aligns.map(alignMarkup).join(" | ")} |`);
           state.ensureNewLine();
         }
       });
@@ -526,10 +527,11 @@ function isPlainURL(link: import("prosemirror-model").Mark, parent: PMNode, inde
 
 function backticksFor(node: PMNode, side: number): string {
   const ticks = /`+/g;
-  let match: RegExpExecArray | null;
   let len = 0;
   if (node.isText) {
-    while ((match = ticks.exec(node.text as string))) len = Math.max(len, match[0].length);
+    for (const match of (node.text as string).matchAll(ticks)) {
+      len = Math.max(len, match[0].length);
+    }
   }
   let result = len > 0 && side > 0 ? " `" : "`";
   for (let i = 0; i < len; i++) result += "`";

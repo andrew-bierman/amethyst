@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import * as Y from "yjs";
 import { markdownSchema, parseMarkdown, renderMarkdownDoc } from "../../src/crdt/markdown-schema.ts";
 import { recreateTransform } from "../../src/crdt/recreate-transform.ts";
 import {
@@ -196,7 +196,11 @@ describe("section-doc: convergence (core proof, KTD3)", () => {
     // land on the live doc while this agent's `baseVersion` stays fixed.
     let v = staleBase;
     ({ baseVersion: v } = applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two.\n\nLine three."));
-    ({ baseVersion: v } = applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two UPDATED-2.\n\nLine three."));
+    ({ baseVersion: v } = applyMarkdown(
+      section,
+      v,
+      "Line one UPDATED-1.\n\nLine two UPDATED-2.\n\nLine three.",
+    ));
     applyMarkdown(section, v, "Line one UPDATED-1.\n\nLine two UPDATED-2.\n\nLine three UPDATED-3.");
 
     // The offline agent reconnects and submits an edit anchored to its
@@ -225,9 +229,14 @@ describe("section-doc: import safety (opaque pass-through)", () => {
   });
 
   it("round-trips a custom ::: container verbatim", () => {
-    const markdown = [":::note", "This is a custom container.", "With multiple lines.", ":::", "", "After."].join(
-      "\n",
-    );
+    const markdown = [
+      ":::note",
+      "This is a custom container.",
+      "With multiple lines.",
+      ":::",
+      "",
+      "After.",
+    ].join("\n");
 
     const section = createSectionDoc(markdown);
     const result = renderMarkdown(section);
@@ -238,7 +247,7 @@ describe("section-doc: import safety (opaque pass-through)", () => {
   });
 
   it("round-trips unrecognized raw HTML verbatim", () => {
-    const markdown = "Before.\n\n<div class=\"widget\" data-foo=\"bar\">\n  <span>hi</span>\n</div>\n\nAfter.";
+    const markdown = 'Before.\n\n<div class="widget" data-foo="bar">\n  <span>hi</span>\n</div>\n\nAfter.';
 
     const section = createSectionDoc(markdown);
     const result = renderMarkdown(section);

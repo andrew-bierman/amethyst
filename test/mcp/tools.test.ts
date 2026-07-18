@@ -120,7 +120,12 @@ describe("change-awareness MCP tool handlers (U6)", () => {
 
     const pendingA = iteratorA.next();
     const pendingB = iteratorB.next();
-    await coordinator.updateSectionContent(section.sectionId, "Shared update.", initial.baseVersion, "agent-a");
+    await coordinator.updateSectionContent(
+      section.sectionId,
+      "Shared update.",
+      initial.baseVersion,
+      "agent-a",
+    );
 
     const [resultA, resultB] = await Promise.all([pendingA, pendingB]);
     expect(resultA.value).toEqual(resultB.value);
@@ -136,7 +141,9 @@ describe("change-awareness MCP tool handlers (U6)", () => {
       try {
         const subscribeErr = await expectRejection(subscribe(env, docId, "any-section", "agent-a"));
         expect(subscribeErr.name).toBe("DocumentNotFoundError");
-        const diffErr = await expectRejection(getDiffSince(env, docId, "any-section", "irrelevant", "agent-a"));
+        const diffErr = await expectRejection(
+          getDiffSince(env, docId, "any-section", "irrelevant", "agent-a"),
+        );
         expect(diffErr.name).toBe("DocumentNotFoundError");
         expect(spy).not.toHaveBeenCalled();
       } finally {

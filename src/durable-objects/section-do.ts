@@ -1,5 +1,4 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Env } from "../types.ts";
 import {
   applyMarkdown,
   compactSectionDoc,
@@ -12,8 +11,9 @@ import {
   renderMarkdown,
   type SectionDoc,
 } from "../crdt/section-doc.ts";
-import { isAtLeastAsRecentAs, type BaseVersion } from "../crdt/state-vector.ts";
+import { type BaseVersion, isAtLeastAsRecentAs } from "../crdt/state-vector.ts";
 import { base64ToBytes, bytesToBase64 } from "../shared/base64.ts";
+import type { Env } from "../types.ts";
 
 /**
  * The DO storage key the section's full encoded Yjs state is persisted

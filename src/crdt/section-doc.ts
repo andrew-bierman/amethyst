@@ -12,18 +12,18 @@
  * combine it with any concurrent write without losing either side.
  */
 
-import * as Y from "yjs";
+import type { Node } from "prosemirror-model";
+import { Transform } from "prosemirror-transform";
 import {
   initProseMirrorDoc,
   prosemirrorToYXmlFragment,
   updateYFragment,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
-import { Transform } from "prosemirror-transform";
-import type { Node } from "prosemirror-model";
+import * as Y from "yjs";
 import { markdownSchema, parseMarkdown, renderMarkdownDoc } from "./markdown-schema.ts";
 import { recreateTransform } from "./recreate-transform.ts";
-import { captureVersion, decodeVersion, type BaseVersion } from "./state-vector.ts";
+import { type BaseVersion, captureVersion, decodeVersion } from "./state-vector.ts";
 
 export type { BaseVersion } from "./state-vector.ts";
 
@@ -227,7 +227,11 @@ export interface ApplyMarkdownResult {
  * syncs the fragment to match `finalDoc`), so this avoids walking the same
  * tree twice for one call.
  */
-export function applyMarkdown(section: SectionDoc, baseVersion: BaseVersion, newMarkdown: string): ApplyMarkdownResult {
+export function applyMarkdown(
+  section: SectionDoc,
+  baseVersion: BaseVersion,
+  newMarkdown: string,
+): ApplyMarkdownResult {
   const baseDoc = reconstructAtVersion(section, baseVersion);
   const { doc: liveDoc, meta } = initLiveDoc(section);
   const targetDoc = parseMarkdown(newMarkdown);
@@ -257,7 +261,11 @@ export function diffSince(section: SectionDoc, baseVersion: BaseVersion): string
  * `SectionDurableObject`'s change-broadcast) that already have it on hand
  * from a just-completed `applyMarkdown` call.
  */
-export function diffAgainstMarkdown(section: SectionDoc, baseVersion: BaseVersion, currentMarkdown: string): string {
+export function diffAgainstMarkdown(
+  section: SectionDoc,
+  baseVersion: BaseVersion,
+  currentMarkdown: string,
+): string {
   const oldMarkdown = renderMarkdownDoc(reconstructAtVersion(section, baseVersion));
   return unifiedLineDiff(oldMarkdown, currentMarkdown);
 }
@@ -282,18 +290,18 @@ function unifiedLineDiff(before: string, after: string): string {
   let j = 0;
   while (i < n && j < m) {
     if (a[i] === b[j]) {
-      lines.push("  " + a[i]);
+      lines.push(`  ${a[i]}`);
       i++;
       j++;
     } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) {
-      lines.push("- " + a[i]);
+      lines.push(`- ${a[i]}`);
       i++;
     } else {
-      lines.push("+ " + b[j]);
+      lines.push(`+ ${b[j]}`);
       j++;
     }
   }
-  while (i < n) lines.push("- " + a[i++]);
-  while (j < m) lines.push("+ " + b[j++]);
+  while (i < n) lines.push(`- ${a[i++]}`);
+  while (j < m) lines.push(`+ ${b[j++]}`);
   return lines.join("\n");
 }

@@ -37,7 +37,13 @@ describe("change-awareness tool wiring (U7: assertKnownDocument gate)", () => {
 
     await expect(assertKnownDocument(env, doc.docId)).resolves.toBeUndefined();
 
-    const diff = await getDiffSince(env, doc.docId, section.sectionId, (await subscribeAndClose(doc.docId, section.sectionId)), "agent-a");
+    const diff = await getDiffSince(
+      env,
+      doc.docId,
+      section.sectionId,
+      await subscribeAndClose(doc.docId, section.sectionId),
+      "agent-a",
+    );
     expect(typeof diff).toBe("string");
   });
 
@@ -51,7 +57,10 @@ describe("change-awareness tool wiring (U7: assertKnownDocument gate)", () => {
     const stream = await subscribe(env, docId, sectionId, "agent-a");
     const iterator = stream[Symbol.asyncIterator]();
     await iterator.return?.();
-    const snapshot = await env.DOCUMENT_COORDINATOR_DO.getByName(docId).getSectionContent(sectionId, "agent-a");
+    const snapshot = await env.DOCUMENT_COORDINATOR_DO.getByName(docId).getSectionContent(
+      sectionId,
+      "agent-a",
+    );
     return snapshot.baseVersion;
   }
 });

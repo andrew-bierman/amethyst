@@ -77,8 +77,8 @@ describe("recreateTransform: unit", () => {
 
   it("preserves an opaque frontmatter block through a body edit", () => {
     const fm = "---\ntitle: X\n---\n\n";
-    const startDoc = parseMarkdown(fm + "Body one.");
-    const endDoc = parseMarkdown(fm + "Body one EDITED.");
+    const startDoc = parseMarkdown(`${fm}Body one.`);
+    const endDoc = parseMarkdown(`${fm}Body one EDITED.`);
     const tr = recreateTransform(startDoc, endDoc);
     expect(tr.doc.eq(endDoc)).toBe(true);
     expect(renderMarkdownDoc(tr.doc)).toContain("title: X");
@@ -106,7 +106,7 @@ describe("recreateTransform: property-based / fuzz", () => {
     for (let i = 0; i < count; i++) {
       words.push(WORD_BANK[Math.floor(rand() * WORD_BANK.length)]!);
     }
-    return words.join(" ") + ".";
+    return `${words.join(" ")}.`;
   }
 
   function randomDoc(rand: () => number, paragraphCount = 4): string {
@@ -114,11 +114,9 @@ describe("recreateTransform: property-based / fuzz", () => {
     for (let i = 0; i < paragraphCount; i++) {
       const kind = rand();
       if (kind < 0.15) {
-        paragraphs.push("# " + randomParagraph(rand, 2, 5));
+        paragraphs.push(`# ${randomParagraph(rand, 2, 5)}`);
       } else if (kind < 0.3) {
-        paragraphs.push(
-          Array.from({ length: 3 }, () => "* " + randomParagraph(rand, 2, 4)).join("\n"),
-        );
+        paragraphs.push(Array.from({ length: 3 }, () => `* ${randomParagraph(rand, 2, 4)}`).join("\n"));
       } else {
         paragraphs.push(randomParagraph(rand));
       }

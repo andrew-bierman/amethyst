@@ -8,16 +8,17 @@
  * coordinator's own collaborator check (R15).
  */
 
-import type {
-  SectionIndexEntry,
-  SectionListEntry,
-} from "../../durable-objects/document-coordinator-do.ts";
+import type { SectionIndexEntry, SectionListEntry } from "../../durable-objects/document-coordinator-do.ts";
 import type { SectionSnapshot } from "../../durable-objects/section-do.ts";
 import type { Env } from "../../types.ts";
 import { assertKnownDocument } from "./shared.ts";
 
 /** IDs and titles only -- never content (R6). */
-export async function listSections(env: Env, docId: string, callerAgentId: string): Promise<SectionListEntry[]> {
+export async function listSections(
+  env: Env,
+  docId: string,
+  callerAgentId: string,
+): Promise<SectionListEntry[]> {
   await assertKnownDocument(env, docId);
   return env.DOCUMENT_COORDINATOR_DO.getByName(docId).listSections(callerAgentId);
 }

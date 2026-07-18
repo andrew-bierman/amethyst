@@ -34,7 +34,11 @@ export interface CreatedDocument {
  * itself unconditionally), and registers it in the global registry so
  * `list_documents` can find it.
  */
-export async function createDocument(env: Env, title: string, callerAgentId: string): Promise<CreatedDocument> {
+export async function createDocument(
+  env: Env,
+  title: string,
+  callerAgentId: string,
+): Promise<CreatedDocument> {
   const docId = crypto.randomUUID();
   const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
 

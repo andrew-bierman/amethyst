@@ -37,3 +37,12 @@ Note: use `bun run test` (not bare `bun test`) — Bun ships its own built-in te
 ```sh
 bunx tsc --noEmit
 ```
+
+## Lint & format
+
+```sh
+bun run lint       # check (Biome)
+bun run lint:fix   # apply safe fixes
+bun run format     # format only
+bun run check      # typecheck + lint + test, in that order
+```

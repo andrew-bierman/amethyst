@@ -21,8 +21,9 @@
  *    PROPERTY (storage shrinks; results stay schema-valid) rather than the
  *    scale target itself, and don't need R14's full volume to do so.
  */
-import { env } from "cloudflare:workers";
+
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { parseMarkdown } from "../../src/crdt/markdown-schema.ts";
 import { STORAGE_KEY } from "../../src/durable-objects/section-do.ts";
@@ -92,7 +93,10 @@ describe("scale harness: compaction (KTD6/U8)", () => {
     // accumulate meaningful tombstone history without needing hundreds of
     // round trips just to prove the shrinkage property.
     for (let i = 1; i <= 60; i++) {
-      current = await stub.updateMarkdown(`Revision ${i} of the paragraph, with some extra padding text.`, current.baseVersion);
+      current = await stub.updateMarkdown(
+        `Revision ${i} of the paragraph, with some extra padding text.`,
+        current.baseVersion,
+      );
     }
 
     const sizeBeforeCompaction = await runInDurableObject(stub, async (_instance, state) => {
@@ -232,7 +236,9 @@ describe("scale harness: cross-section scale (Success Criterion #4)", () => {
     // section's token can never be reused for another's), keeping the timed
     // phase below measuring the write path alone, for a fair comparison
     // against the hot-section scenario's measurement.
-    const baseVersions = await Promise.all(sectionIds.map((sectionId, i) => stub.getSectionContent(sectionId, agentIds[i % AGENT_COUNT]!)));
+    const baseVersions = await Promise.all(
+      sectionIds.map((sectionId, i) => stub.getSectionContent(sectionId, agentIds[i % AGENT_COUNT]!)),
+    );
 
     const latencies: number[] = [];
     const start = performance.now();
@@ -240,14 +246,22 @@ describe("scale harness: cross-section scale (Success Criterion #4)", () => {
       sectionIds.map(async (sectionId, i) => {
         const agentId = agentIds[i % AGENT_COUNT]!;
         const { ms } = await timed(() =>
-          stub.updateSectionContent(sectionId, `Update from ${agentId} on section ${i}.`, baseVersions[i]!.baseVersion, agentId),
+          stub.updateSectionContent(
+            sectionId,
+            `Update from ${agentId} on section ${i}.`,
+            baseVersions[i]!.baseVersion,
+            agentId,
+          ),
         );
         latencies.push(ms);
       }),
     );
     const totalMs = performance.now() - start;
 
-    summarize(`cross-section (${AGENT_COUNT} agents / ${SECTION_COUNT} sections, 1 write/section)`, latencies);
+    summarize(
+      `cross-section (${AGENT_COUNT} agents / ${SECTION_COUNT} sections, 1 write/section)`,
+      latencies,
+    );
     console.info(`[scale-harness] cross-section total wall time: ${totalMs.toFixed(1)}ms`);
 
     // Convergence: every section's write actually landed.
@@ -288,7 +302,10 @@ describe("scale harness: hot-section contention", () => {
     );
     const totalMs = performance.now() - start;
 
-    summarize(`hot-section (${AGENT_COUNT} agents x ${WRITES_PER_AGENT} writes, 1 shared section)`, latencies);
+    summarize(
+      `hot-section (${AGENT_COUNT} agents x ${WRITES_PER_AGENT} writes, 1 shared section)`,
+      latencies,
+    );
     console.info(`[scale-harness] hot-section total wall time: ${totalMs.toFixed(1)}ms`);
 
     // Convergence: every agent's note survived, despite all being anchored

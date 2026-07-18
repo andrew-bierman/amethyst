@@ -1,7 +1,7 @@
-import type { Env } from "./types.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
 import { AgentDocMcpServer } from "./mcp/server.ts";
 import { REGISTRY_NAME } from "./mcp/tools/shared.ts";
+import type { Env } from "./types.ts";
 
 export { DocumentCoordinatorDurableObject } from "./durable-objects/document-coordinator-do.ts";
 export { RegistryDurableObject } from "./durable-objects/registry-do.ts";

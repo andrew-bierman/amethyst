@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Env } from "../types.ts";
 import { base64UrlToBytes, bytesToBase64Url } from "../shared/base64.ts";
+import type { Env } from "../types.ts";
 
 /**
  * Global document registry + API-key credential store (U7's gap-resolution

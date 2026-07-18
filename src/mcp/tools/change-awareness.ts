@@ -12,9 +12,9 @@
  * check (no presence touch, no persist) so it's safe to use purely as a gate.
  */
 
-import type { Env } from "../../types.ts";
 import type { ChangeNotification } from "../../durable-objects/section-do.ts";
 import { sectionDoName } from "../../durable-objects/section-routing.ts";
+import type { Env } from "../../types.ts";
 import { assertKnownDocument } from "./shared.ts";
 
 export type { ChangeNotification } from "../../durable-objects/section-do.ts";

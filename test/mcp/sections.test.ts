@@ -24,12 +24,21 @@ describe("sections.ts MCP tool handlers (U7)", () => {
     const doc = await createDocument(env, "Doc", "agent-a");
 
     const created = await createSection(env, doc.docId, "Intro", undefined, "agent-a");
-    expect((await listSections(env, doc.docId, "agent-a")).map((s) => s.sectionId)).toEqual([created.sectionId]);
+    expect((await listSections(env, doc.docId, "agent-a")).map((s) => s.sectionId)).toEqual([
+      created.sectionId,
+    ]);
 
     const read = await readSection(env, doc.docId, created.sectionId, "agent-a");
     expect(read.markdown).toBe("");
 
-    const updated = await updateSection(env, doc.docId, created.sectionId, "Hello, world.", read.baseVersion, "agent-a");
+    const updated = await updateSection(
+      env,
+      doc.docId,
+      created.sectionId,
+      "Hello, world.",
+      read.baseVersion,
+      "agent-a",
+    );
     expect(updated.markdown).toBe("Hello, world.");
 
     await deleteSection(env, doc.docId, created.sectionId, "agent-a");
@@ -46,7 +55,14 @@ describe("sections.ts MCP tool handlers (U7)", () => {
 
     const target = sections[3]!;
     const targetRead = await readSection(env, doc.docId, target.sectionId, "agent-a");
-    await updateSection(env, doc.docId, target.sectionId, "Only section 3's content.", targetRead.baseVersion, "agent-a");
+    await updateSection(
+      env,
+      doc.docId,
+      target.sectionId,
+      "Only section 3's content.",
+      targetRead.baseVersion,
+      "agent-a",
+    );
 
     const reread = await readSection(env, doc.docId, target.sectionId, "agent-a");
     expect(reread.markdown).toBe("Only section 3's content.");
@@ -60,9 +76,14 @@ describe("sections.ts MCP tool handlers (U7)", () => {
     const doc = await createDocument(env, "Collab Doc", "agent-a");
     const section = await createSection(env, doc.docId, "Section", undefined, "agent-a");
 
-    const baseline = await updateSection(env, doc.docId, section.sectionId, "Paragraph one.\n\nParagraph two.", (
-      await readSection(env, doc.docId, section.sectionId, "agent-a")
-    ).baseVersion, "agent-a");
+    const baseline = await updateSection(
+      env,
+      doc.docId,
+      section.sectionId,
+      "Paragraph one.\n\nParagraph two.",
+      (await readSection(env, doc.docId, section.sectionId, "agent-a")).baseVersion,
+      "agent-a",
+    );
 
     // Both agents read the SAME baseVersion before either writes.
     const readA = await readSection(env, doc.docId, section.sectionId, "agent-a");
@@ -70,7 +91,7 @@ describe("sections.ts MCP tool handlers (U7)", () => {
     expect(readA.baseVersion).toBe(readB.baseVersion);
     expect(readA.baseVersion).toBe(baseline.baseVersion);
 
-    const afterA = await updateSection(
+    const _afterA = await updateSection(
       env,
       doc.docId,
       section.sectionId,

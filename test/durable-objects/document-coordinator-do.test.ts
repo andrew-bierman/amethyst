@@ -87,9 +87,7 @@ describe("DocumentCoordinatorDurableObject", () => {
       const stub = freshDoc();
       await stub.addCollaborator("agent-a", "agent-a");
 
-      const afterErr = await expectRejection(
-        stub.createSection("New", "does-not-exist", "agent-a"),
-      );
+      const afterErr = await expectRejection(stub.createSection("New", "does-not-exist", "agent-a"));
       expect(afterErr.name).toBe("SectionNotFoundError");
 
       const deleteErr = await expectRejection(stub.deleteSection("does-not-exist", "agent-a"));
@@ -207,9 +205,7 @@ describe("DocumentCoordinatorDurableObject", () => {
           expectRejection(stub.createSection("New", undefined, "intruder")),
           expectRejection(stub.deleteSection(s1.sectionId, "intruder")),
           expectRejection(stub.getSectionContent(s1.sectionId, "intruder")),
-          expectRejection(
-            stub.updateSectionContent(s1.sectionId, "x", "irrelevant", "intruder"),
-          ),
+          expectRejection(stub.updateSectionContent(s1.sectionId, "x", "irrelevant", "intruder")),
         ]);
 
         for (const err of rejections) {
@@ -346,24 +342,16 @@ describe("DocumentCoordinatorDurableObject", () => {
       await stub.addCollaborator("agent-a", "agent-a");
       const s1 = await stub.createSection("Section", undefined, "agent-a");
 
-      const claimNotFound = await expectRejection(
-        stub.claimSection("does-not-exist", "agent-a"),
-      );
+      const claimNotFound = await expectRejection(stub.claimSection("does-not-exist", "agent-a"));
       expect(claimNotFound.name).toBe("SectionNotFoundError");
 
-      const releaseNotFound = await expectRejection(
-        stub.releaseSection("does-not-exist", "agent-a"),
-      );
+      const releaseNotFound = await expectRejection(stub.releaseSection("does-not-exist", "agent-a"));
       expect(releaseNotFound.name).toBe("SectionNotFoundError");
 
-      const claimIntruder = await expectRejection(
-        stub.claimSection(s1.sectionId, "intruder"),
-      );
+      const claimIntruder = await expectRejection(stub.claimSection(s1.sectionId, "intruder"));
       expect(claimIntruder.name).toBe("NotCollaboratorError");
 
-      const releaseIntruder = await expectRejection(
-        stub.releaseSection(s1.sectionId, "intruder"),
-      );
+      const releaseIntruder = await expectRejection(stub.releaseSection(s1.sectionId, "intruder"));
       expect(releaseIntruder.name).toBe("NotCollaboratorError");
 
       const readClaimsIntruder = await expectRejection(stub.readClaims("intruder"));

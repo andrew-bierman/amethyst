@@ -103,7 +103,8 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
     this.server.registerTool(
       "get_document_metadata",
       {
-        description: "Returns a document's title, section count, and collaborator list. Never section content.",
+        description:
+          "Returns a document's title, section count, and collaborator list. Never section content.",
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) => runTool(() => getDocumentMetadata(this.env, docId, this.#callerAgentId())),
@@ -141,7 +142,8 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
           "Returns exactly one section's markdown content and its opaque baseVersion cursor. Sibling sections are never included (R5).",
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
-      async ({ docId, sectionId }) => runTool(() => readSection(this.env, docId, sectionId, this.#callerAgentId())),
+      async ({ docId, sectionId }) =>
+        runTool(() => readSection(this.env, docId, sectionId, this.#callerAgentId())),
     );
 
     this.server.registerTool(
@@ -167,7 +169,9 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
         },
       },
       async ({ docId, sectionId, markdown, baseVersion }) =>
-        runTool(() => updateSection(this.env, docId, sectionId, markdown, baseVersion, this.#callerAgentId())),
+        runTool(() =>
+          updateSection(this.env, docId, sectionId, markdown, baseVersion, this.#callerAgentId()),
+        ),
     );
 
     this.server.registerTool(
@@ -188,7 +192,8 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
     this.server.registerTool(
       "claim_section",
       {
-        description: "Advisory claim on a section (R7) -- a signal, not a lock; never blocks a concurrent write.",
+        description:
+          "Advisory claim on a section (R7) -- a signal, not a lock; never blocks a concurrent write.",
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
       async ({ docId, sectionId }) =>
@@ -223,7 +228,8 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
     this.server.registerTool(
       "get_awareness_state",
       {
-        description: "Document-wide presence: who's connected and which section each agent is currently on (R9).",
+        description:
+          "Document-wide presence: who's connected and which section each agent is currently on (R9).",
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) => runTool(() => getAwarenessState(this.env, docId, this.#callerAgentId())),
@@ -247,7 +253,8 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
     this.server.registerTool(
       "get_diff_since",
       {
-        description: "Markdown-level unified diff of what changed in a section since a given baseVersion (R11).",
+        description:
+          "Markdown-level unified diff of what changed in a section since a given baseVersion (R11).",
         inputSchema: { docId: z.string(), sectionId: z.string(), version: z.string() },
       },
       async ({ docId, sectionId, version }) =>

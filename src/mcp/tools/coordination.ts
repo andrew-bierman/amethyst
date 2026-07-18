@@ -16,10 +16,7 @@
  * U5-tested) `heartbeat` RPC method is for.
  */
 
-import type {
-  PresenceSnapshot,
-  SectionClaim,
-} from "../../durable-objects/document-coordinator-do.ts";
+import type { PresenceSnapshot, SectionClaim } from "../../durable-objects/document-coordinator-do.ts";
 import type { Env } from "../../types.ts";
 import { assertKnownDocument } from "./shared.ts";
 

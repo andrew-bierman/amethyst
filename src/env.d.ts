@@ -13,5 +13,3 @@ declare global {
     interface Env extends AgentDocEnv {}
   }
 }
-
-export {};

@@ -1,7 +1,7 @@
 import { evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
-import type { ChangeNotification, SectionDurableObject } from "../../src/durable-objects/section-do.ts";
+import { describe, expect, it } from "vitest";
+import type { ChangeNotification } from "../../src/durable-objects/section-do.ts";
 
 let counter = 0;
 
@@ -143,7 +143,9 @@ describe("SectionDurableObject", () => {
           "message",
           (event: MessageEvent) => {
             const raw =
-              typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data as ArrayBuffer);
+              typeof event.data === "string"
+                ? event.data
+                : new TextDecoder().decode(event.data as ArrayBuffer);
             resolve(JSON.parse(raw) as ChangeNotification);
           },
           { once: true },
