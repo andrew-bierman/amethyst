@@ -9,15 +9,7 @@ import {
   updateSection,
 } from "../../src/mcp/tools/sections.ts";
 import { DocumentNotFoundError } from "../../src/mcp/tools/shared.ts";
-
-async function expectRejection(promise: Promise<unknown>): Promise<Error> {
-  let error: unknown;
-  await promise.catch((e: unknown) => {
-    error = e;
-  });
-  expect(error, "expected the promise to reject, but it resolved").toBeInstanceOf(Error);
-  return error as Error;
-}
+import { expectRejection } from "../support/expect-rejection.ts";
 
 describe("sections.ts MCP tool handlers (U7)", () => {
   it("full lifecycle: create section, read, update (anchored to the read's baseVersion), delete", async () => {

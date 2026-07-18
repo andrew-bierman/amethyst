@@ -9,15 +9,7 @@ import {
 } from "../../src/mcp/tools/coordination.ts";
 import { createDocument } from "../../src/mcp/tools/documents.ts";
 import { createSection, readSection, updateSection } from "../../src/mcp/tools/sections.ts";
-
-async function expectRejection(promise: Promise<unknown>): Promise<Error> {
-  let error: unknown;
-  await promise.catch((e: unknown) => {
-    error = e;
-  });
-  expect(error, "expected the promise to reject, but it resolved").toBeInstanceOf(Error);
-  return error as Error;
-}
+import { expectRejection } from "../support/expect-rejection.ts";
 
 describe("coordination.ts MCP tool handlers (U7)", () => {
   it("full lifecycle: create doc/section, claim, read, update, release", async () => {

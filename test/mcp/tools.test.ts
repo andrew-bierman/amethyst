@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getDiffSince, subscribe } from "../../src/mcp/tools/change-awareness.ts";
 import { REGISTRY_NAME } from "../../src/mcp/tools/shared.ts";
+import { expectRejection } from "../support/expect-rejection.ts";
 
 let counter = 0;
 
@@ -21,26 +22,6 @@ function freshDocId(): string {
  */
 async function registerDoc(docId: string, creatorAgentId: string): Promise<void> {
   await env.REGISTRY_DO.getByName(REGISTRY_NAME).registerDocument(docId, "Test document", creatorAgentId);
-}
-
-/**
- * Awaits `promise`, expecting it to reject, and returns the caught error.
- *
- * Same rationale/technique as `document-coordinator-do.test.ts`'s own
- * `expectRejection`: under the Workers-pool test harness, a rejection that
- * crosses a real RPC boundary (here, `assertCollaborator`'s coordinator
- * call) must have its rejection handler attached synchronously, or the
- * harness's unhandled-rejection tracking flags a false-positive failure.
- * Custom Error subclasses also do NOT survive `instanceof` across that
- * boundary -- `.name`/`.message` do, so assert on those instead.
- */
-async function expectRejection(promise: Promise<unknown>): Promise<Error> {
-  let error: unknown;
-  await promise.catch((e: unknown) => {
-    error = e;
-  });
-  expect(error, "expected the promise to reject, but it resolved").toBeInstanceOf(Error);
-  return error as Error;
 }
 
 describe("change-awareness MCP tool handlers (U6)", () => {

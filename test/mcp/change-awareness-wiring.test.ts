@@ -20,15 +20,7 @@ import { getDiffSince, subscribe } from "../../src/mcp/tools/change-awareness.ts
 import { createDocument } from "../../src/mcp/tools/documents.ts";
 import { createSection } from "../../src/mcp/tools/sections.ts";
 import { assertKnownDocument, DocumentNotFoundError } from "../../src/mcp/tools/shared.ts";
-
-async function expectRejection(promise: Promise<unknown>): Promise<Error> {
-  let error: unknown;
-  await promise.catch((e: unknown) => {
-    error = e;
-  });
-  expect(error, "expected the promise to reject, but it resolved").toBeInstanceOf(Error);
-  return error as Error;
-}
+import { expectRejection } from "../support/expect-rejection.ts";
 
 describe("change-awareness tool wiring (U7: assertKnownDocument gate)", () => {
   it("assertKnownDocument passes for a real, registered document, letting subscribe/getDiffSince proceed", async () => {

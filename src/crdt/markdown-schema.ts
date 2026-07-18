@@ -281,10 +281,13 @@ const parserTokens: { [type: string]: ParseSpec } = {
   },
   ordered_list: {
     block: "ordered_list",
-    getAttrs: (tok, tokens, i) => ({
-      order: +(tok.attrGet("start") ?? "1") || 1,
-      tight: listIsTight(tokens, i),
-    }),
+    getAttrs: (tok, tokens, i) => {
+      const startAttr = tok.attrGet("start");
+      return {
+        order: startAttr === null ? 1 : Number(startAttr),
+        tight: listIsTight(tokens, i),
+      };
+    },
   },
   heading: { block: "heading", getAttrs: (tok) => ({ level: +tok.tag.slice(1) }) },
   code_block: { block: "code_block", noCloseToken: true },

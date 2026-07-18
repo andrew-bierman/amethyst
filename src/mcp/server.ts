@@ -160,7 +160,7 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
       "update_section",
       {
         description:
-          "Merges new markdown into a section, anchored to the baseVersion the caller last read (KTD3). Returns the merged {markdown, baseVersion} -- the write always succeeds and converges, it is never rejected as stale.",
+          "Merges new markdown into a section, anchored to the baseVersion the caller last read (KTD3). Returns the merged {markdown, baseVersion} and converges without a server-side tie-break. If baseVersion predates the section's compaction retention window, the call fails with BaseVersionTooStaleError -- call read_section again and retry with the fresh baseVersion.",
         inputSchema: {
           docId: z.string(),
           sectionId: z.string(),
@@ -254,12 +254,18 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
       "get_diff_since",
       {
         description:
-          "Markdown-level unified diff of what changed in a section since a given baseVersion (R11).",
-        inputSchema: { docId: z.string(), sectionId: z.string(), version: z.string() },
+          "Markdown-level unified diff of what changed in a section since a given baseVersion (R11). Fails with BaseVersionTooStaleError if baseVersion predates the section's compaction retention window -- call read_section again and retry with the fresh baseVersion.",
+        inputSchema: { docId: z.string(), sectionId: z.string(), baseVersion: z.string() },
       },
-      async ({ docId, sectionId, version }) =>
+      async ({ docId, sectionId, baseVersion }) =>
         runTool(async () => {
-          const diff = await getDiffSinceSection(this.env, docId, sectionId, version, this.#callerAgentId());
+          const diff = await getDiffSinceSection(
+            this.env,
+            docId,
+            sectionId,
+            baseVersion,
+            this.#callerAgentId(),
+          );
           return { diff };
         }),
     );

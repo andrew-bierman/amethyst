@@ -1,6 +1,7 @@
 import { authenticateRequest } from "./mcp/auth.ts";
 import { AgentDocMcpServer } from "./mcp/server.ts";
 import { REGISTRY_NAME } from "./mcp/tools/shared.ts";
+import { timingSafeEqual } from "./shared/timing-safe-equal.ts";
 import type { Env } from "./types.ts";
 
 export { DocumentCoordinatorDurableObject } from "./durable-objects/document-coordinator-do.ts";
@@ -27,7 +28,7 @@ function unauthorized(message: string): Response {
  */
 async function handleMintApiKey(request: Request, env: Env, agentId: string): Promise<Response> {
   const providedSecret = request.headers.get("x-agentdoc-admin-secret");
-  if (!env.ADMIN_SECRET || providedSecret !== env.ADMIN_SECRET) {
+  if (!env.ADMIN_SECRET || !providedSecret || !timingSafeEqual(providedSecret, env.ADMIN_SECRET)) {
     return new Response("Unauthorized", { status: 401 });
   }
 

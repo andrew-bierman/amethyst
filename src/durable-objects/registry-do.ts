@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { base64UrlToBytes, bytesToBase64Url } from "../shared/base64.ts";
+import { timingSafeEqual } from "../shared/timing-safe-equal.ts";
 import type { Env } from "../types.ts";
 
 /**
@@ -66,14 +67,6 @@ async function hashKey(salt: Uint8Array, key: string): Promise<string> {
   combined.set(keyBytes, salt.length);
   const digest = await crypto.subtle.digest("SHA-256", combined);
   return bytesToBase64Url(new Uint8Array(digest));
-}
-
-/** Constant-time-ish string comparison for the hash check -- avoids a short-circuiting `===` leaking hash-prefix-match timing. */
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
 }
 
 /**

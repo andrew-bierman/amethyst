@@ -7,24 +7,7 @@ import {
   listDocuments,
 } from "../../src/mcp/tools/documents.ts";
 import { DocumentNotFoundError } from "../../src/mcp/tools/shared.ts";
-
-/**
- * Awaits `promise`, expecting it to reject, and returns the caught error.
- * Same rationale as `document-coordinator-do.test.ts`'s own helper: a
- * rejection crossing a real DO RPC boundary needs its handler attached
- * synchronously under the Workers-pool test harness, and custom Error
- * subclasses thrown locally (not across an RPC boundary) DO survive
- * `instanceof` here since `DocumentNotFoundError` is thrown directly by
- * this module, not proxied through a DO call.
- */
-async function expectRejection(promise: Promise<unknown>): Promise<Error> {
-  let error: unknown;
-  await promise.catch((e: unknown) => {
-    error = e;
-  });
-  expect(error, "expected the promise to reject, but it resolved").toBeInstanceOf(Error);
-  return error as Error;
-}
+import { expectRejection } from "../support/expect-rejection.ts";
 
 let counter = 0;
 

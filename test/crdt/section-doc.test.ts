@@ -277,6 +277,17 @@ describe("section-doc: GFM extensions", () => {
     expect(renderMarkdown(section)).toContain("~~struck out~~");
   });
 
+  it("preserves an ordered list's explicit zero-based start (regression: 0 is falsy, not 'absent')", () => {
+    const markdown = ["0. First item", "1. Second item", "2. Third item"].join("\n");
+
+    const section = createSectionDoc(markdown);
+    const result = renderMarkdown(section);
+
+    expect(result).toMatch(/^0\.\s+First item/);
+    expect(result).toContain("1. Second item");
+    expect(result).toContain("2. Third item");
+  });
+
   it("round-trips GFM task list checkbox state (this project's custom parser rule, resolving plan OQ6)", () => {
     const markdown = ["* [ ] Unchecked item", "* [x] Checked item", "* Plain item (no checkbox)"].join("\n");
 

@@ -2,6 +2,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { STORAGE_KEY } from "../../src/durable-objects/document-coordinator-do.ts";
+import { expectRejection } from "../support/expect-rejection.ts";
 
 let counter = 0;
 
@@ -9,30 +10,6 @@ let counter = 0;
 function freshDoc() {
   counter += 1;
   return env.DOCUMENT_COORDINATOR_DO.getByName(`test-doc-${counter}`);
-}
-
-/**
- * Awaits `promise`, expecting it to reject, and returns the caught error.
- *
- * Deliberately NOT implemented via `expect(promise).rejects.toThrow(...)`:
- * under the Workers-pool test harness, a Durable Object RPC method's thrown
- * error crosses a real RPC boundary, and `expect(...).rejects` defers
- * attaching its rejection handler by a tick, which the harness's global
- * unhandled-rejection tracking flags as an "Unhandled Error" and fails the
- * whole run even though the assertion itself passes. Chaining `.catch`
- * directly on the promise (as this helper does) attaches a handler in the
- * same synchronous step the promise is created in, which avoids that false
- * positive. Also, custom Error subclasses do NOT survive `instanceof`
- * across this RPC boundary (confirmed empirically) -- `.name` and
- * `.message` do survive, so callers should assert on those instead.
- */
-async function expectRejection(promise: Promise<unknown>): Promise<Error> {
-  let error: unknown;
-  await promise.catch((e: unknown) => {
-    error = e;
-  });
-  expect(error, "expected the promise to reject, but it resolved").toBeInstanceOf(Error);
-  return error as Error;
 }
 
 describe("DocumentCoordinatorDurableObject", () => {
