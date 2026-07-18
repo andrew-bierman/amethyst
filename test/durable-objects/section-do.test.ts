@@ -1,7 +1,7 @@
 import { evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { SectionDurableObject } from "../../src/durable-objects/section-do.ts";
+import type { ChangeNotification, SectionDurableObject } from "../../src/durable-objects/section-do.ts";
 
 let counter = 0;
 
@@ -121,6 +121,73 @@ describe("SectionDurableObject", () => {
 
       const diff = await stub.diffSince(updated.baseVersion);
       expect(diff.split("\n").every((line) => line.startsWith("  "))).toBe(true);
+    });
+  });
+
+  describe("WebSocket change broadcast (U6)", () => {
+    /** Opens and accepts a client-side WebSocket to `stub`'s one-way change-notification channel. */
+    async function openSubscription(stub: ReturnType<typeof freshStub>): Promise<WebSocket> {
+      const response = await stub.fetch("https://section-do/subscribe", {
+        headers: { Upgrade: "websocket" },
+      });
+      const ws = response.webSocket;
+      if (!ws) throw new Error("expected a WebSocket upgrade response");
+      ws.accept();
+      return ws;
+    }
+
+    /** Resolves with the next parsed message received on `ws`. */
+    function nextMessage(ws: WebSocket): Promise<ChangeNotification> {
+      return new Promise((resolve) => {
+        ws.addEventListener(
+          "message",
+          (event: MessageEvent) => {
+            const raw =
+              typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data as ArrayBuffer);
+            resolve(JSON.parse(raw) as ChangeNotification);
+          },
+          { once: true },
+        );
+      });
+    }
+
+    it("rejects a fetch() request that doesn't carry an Upgrade: websocket header", async () => {
+      const stub = freshStub();
+      const response = await stub.fetch("https://section-do/subscribe");
+      expect(response.status).toBe(426);
+    });
+
+    it("broadcasts a change notification with the new baseVersion and the correct diff after updateMarkdown", async () => {
+      const stub = freshStub();
+      const initial = await stub.readMarkdown();
+      const ws = await openSubscription(stub);
+
+      const pending = nextMessage(ws);
+      const updated = await stub.updateMarkdown("New content added.", initial.baseVersion);
+
+      const notification = await pending;
+      expect(notification.baseVersion).toBe(updated.baseVersion);
+      expect(notification.diff).toContain("+ New content added.");
+
+      ws.close();
+    });
+
+    it("delivers the same notification to two concurrent subscribers", async () => {
+      const stub = freshStub();
+      const initial = await stub.readMarkdown();
+      const wsA = await openSubscription(stub);
+      const wsB = await openSubscription(stub);
+
+      const pendingA = nextMessage(wsA);
+      const pendingB = nextMessage(wsB);
+      await stub.updateMarkdown("Shared update.", initial.baseVersion);
+
+      const [notificationA, notificationB] = await Promise.all([pendingA, pendingB]);
+      expect(notificationA).toEqual(notificationB);
+      expect(notificationA.diff).toContain("+ Shared update.");
+
+      wsA.close();
+      wsB.close();
     });
   });
 });

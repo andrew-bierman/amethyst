@@ -306,6 +306,22 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   }
 
   /**
+   * Verifies `callerAgentId` is a collaborator on this document (R15),
+   * throwing `NotCollaboratorError` otherwise, with no other side effect --
+   * no presence touch, no persist. Exposed (unlike the private
+   * `#assertCollaborator` this delegates to) for U6's change-awareness
+   * handlers (`src/mcp/tools/change-awareness.ts`), which need to gate
+   * `subscribe`/`getDiffSince` on collaborator status BEFORE opening any
+   * WebSocket or RPC call to a SectionDO, without going through a method
+   * like `getSectionContent` that would also touch presence as a side
+   * effect.
+   */
+  async assertCollaborator(callerAgentId: string): Promise<void> {
+    const state = await this.#getState();
+    this.#assertCollaborator(state, callerAgentId);
+  }
+
+  /**
    * Proxies to the target SectionDO's `readMarkdown()`, but ONLY after
    * verifying `callerAgentId` is a collaborator -- a SectionDO is never
    * reachable except through this coordinator's routing, so this check is

@@ -42,6 +42,20 @@ export interface SectionSnapshot {
 }
 
 /**
+ * One change-awareness broadcast message (U6/R10/R11), sent to every
+ * currently-open WebSocket connection after a successful `updateMarkdown`.
+ * `diff` is the same markdown-level unified diff `diffSince` returns (KTD5),
+ * scoped to exactly this update (i.e. since the section's immediately
+ * preceding version, not necessarily the recipient's own last-read version).
+ */
+export interface ChangeNotification {
+  /** The section's new `baseVersion` after this update. */
+  baseVersion: string;
+  /** Markdown-level unified diff of this update only. */
+  diff: string;
+}
+
+/**
  * Hosts a single document section's Yjs-backed ProseMirror doc (U3 / KTD3 /
  * KTD6).
  *
@@ -56,9 +70,24 @@ export interface SectionSnapshot {
  * optimization from KTD6 (bounding storage growth over "days to weeks" of
  * edits) is explicitly U8's job, not this unit's.
  *
- * No WebSocket handling ships in this unit or this plan -- SectionDO is only
- * ever reachable via the coordinator's RPC routing (KTD9), and there is no
- * live-editing path in this codebase.
+ * U6 adds a narrow, ONE-WAY server-push WebSocket channel: `fetch` accepts a
+ * WebSocket upgrade and, on every successful `updateMarkdown`, broadcasts a
+ * `ChangeNotification` to every currently-open connection. This is NOT the
+ * "future live-editing WebSocket path" that's out of scope everywhere else
+ * in the plan -- there is no client-to-server sync logic here, and this DO
+ * is still only ever reachable for RPC purposes via the coordinator's
+ * routing (KTD9); the WebSocket path is reachable directly (matching the
+ * plan's "a future frontend attaches to a SectionDO's WebSocket path through
+ * the same coordinator-enforced check" note), so `src/mcp/tools/change-awareness.ts`
+ * performs the collaborator check itself before ever calling `fetch` here.
+ *
+ * Uses the WebSocket Hibernation API (`this.ctx.acceptWebSocket`/
+ * `this.ctx.getWebSockets()`) rather than a plain `server.accept()`: it's no
+ * more code for this narrow broadcast-only use case, and it means open
+ * connections are tracked by the runtime itself (surviving eviction) rather
+ * than requiring a separate in-memory `Set<WebSocket>` that a
+ * `blockConcurrencyWhile` hydration cycle would otherwise need to
+ * reconstruct.
  */
 export class SectionDurableObject extends DurableObject<Env> {
   #section: SectionDoc | undefined;
@@ -97,21 +126,88 @@ export class SectionDurableObject extends DurableObject<Env> {
 
   /**
    * Merges `newMarkdown` (as diffed against `baseVersion`, per KTD3) into the
-   * live document, persists the result, and returns the new snapshot.
+   * live document, persists the result, broadcasts a change notification
+   * (U6/R10) to any open WebSocket subscribers, and returns the new
+   * snapshot.
    */
   async updateMarkdown(newMarkdown: string, baseVersion: string): Promise<SectionSnapshot> {
     const section = await this.#getSection();
+    // Captured BEFORE applying this write, so the broadcast diff (below)
+    // covers exactly this update -- not the (possibly much staler) version
+    // the caller itself last read.
+    const previousVersion = getBaseVersion(section);
+
     applyMarkdown(section, decodeBaseVersion(baseVersion), newMarkdown);
     await this.#persist(section);
-    return {
+
+    const snapshot: SectionSnapshot = {
       markdown: renderMarkdown(section),
       baseVersion: encodeBaseVersion(getBaseVersion(section)),
     };
+    this.#broadcastChange(section, previousVersion, snapshot);
+    return snapshot;
   }
 
   /** Markdown-level unified diff of what changed since `baseVersion` (KTD5). */
   async diffSince(baseVersion: string): Promise<string> {
     const section = await this.#getSection();
     return diffSinceSection(section, decodeBaseVersion(baseVersion));
+  }
+
+  /**
+   * Sends a `ChangeNotification` (new `baseVersion` + the diff covering just
+   * this update, per `diffSince`) to every currently-open WebSocket
+   * connection (U6/R10/R11). A send failing for one dead-but-not-yet-closed
+   * socket must not prevent the rest from receiving the broadcast.
+   */
+  #broadcastChange(section: SectionDoc, previousVersion: BaseVersion, snapshot: SectionSnapshot): void {
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) return;
+
+    const message: ChangeNotification = {
+      baseVersion: snapshot.baseVersion,
+      diff: diffSinceSection(section, previousVersion),
+    };
+    const payload = JSON.stringify(message);
+
+    for (const ws of sockets) {
+      try {
+        ws.send(payload);
+      } catch {
+        // A socket that's already broken (but not yet reported closed) must
+        // not stop delivery to the remaining subscribers.
+      }
+    }
+  }
+
+  /**
+   * Accepts a WebSocket upgrade for the one-way change-notification channel
+   * (U6). Not part of the RPC surface -- reached via a plain `fetch()` call
+   * against this DO's stub, matching `src/mcp/tools/change-awareness.ts`'s
+   * `subscribe` handler.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected a WebSocket upgrade request.", { status: 426 });
+    }
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server);
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * One-way broadcast only -- no messages are ever expected FROM a
+   * subscriber, so any inbound message is deliberately ignored rather than
+   * handled.
+   */
+  override webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {}
+
+  /** Hibernation API cleanup hook; there's no additional per-socket state to release. */
+  override webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): void {
+    ws.close();
   }
 }
