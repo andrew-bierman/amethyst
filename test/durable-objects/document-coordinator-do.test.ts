@@ -1,5 +1,7 @@
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { STORAGE_KEY } from "../../src/durable-objects/document-coordinator-do.ts";
 
 let counter = 0;
 
@@ -267,6 +269,188 @@ describe("DocumentCoordinatorDurableObject", () => {
 
       const metadata = await stub.getMetadata("agent-b");
       expect(metadata.collaborators).toEqual(["agent-a", "agent-b"]);
+    });
+  });
+
+  describe("claims (R7/R8)", () => {
+    it("claimSection then readClaims shows the claiming agent; releaseSection clears it", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      await stub.claimSection(s1.sectionId, "agent-a");
+      let claims = await stub.readClaims("agent-a");
+      expect(claims).toHaveLength(1);
+      expect(claims[0]).toMatchObject({ sectionId: s1.sectionId, agentId: "agent-a" });
+      expect(typeof claims[0]!.claimedAt).toBe("number");
+
+      await stub.releaseSection(s1.sectionId, "agent-a");
+      claims = await stub.readClaims("agent-a");
+      expect(claims).toEqual([]);
+    });
+
+    it("releaseSection on a section with no current claim is a no-op, not an error", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      await stub.releaseSection(s1.sectionId, "agent-a");
+      const claims = await stub.readClaims("agent-a");
+      expect(claims).toEqual([]);
+    });
+
+    it("claiming an already-claimed section overwrites the prior claim without rejection (R7: signal, not mutex)", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      await stub.addCollaborator("agent-b", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      await stub.claimSection(s1.sectionId, "agent-a");
+      // Overwrites agent-a's claim -- must resolve, not reject.
+      await stub.claimSection(s1.sectionId, "agent-b");
+
+      const claims = await stub.readClaims("agent-a");
+      expect(claims).toHaveLength(1);
+      expect(claims[0]).toMatchObject({ sectionId: s1.sectionId, agentId: "agent-b" });
+    });
+
+    it("a claim on a section never blocks a concurrent write from another agent (R7)", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      await stub.addCollaborator("agent-b", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      // Agent A claims the section but never writes to it.
+      await stub.claimSection(s1.sectionId, "agent-a");
+
+      // Agent B writes directly, without ever claiming it first.
+      const initial = await stub.getSectionContent(s1.sectionId, "agent-b");
+      const result = await stub.updateSectionContent(
+        s1.sectionId,
+        "Written by agent-b.",
+        initial.baseVersion,
+        "agent-b",
+      );
+
+      expect(result.markdown).toBe("Written by agent-b.");
+
+      // Agent A's claim is untouched by the write -- proves updateSectionContent
+      // never consults `claims` (KTD4).
+      const claims = await stub.readClaims("agent-a");
+      expect(claims).toHaveLength(1);
+      expect(claims[0]).toMatchObject({ sectionId: s1.sectionId, agentId: "agent-a" });
+    });
+
+    it("rejects claimSection/releaseSection/readClaims for an unknown sectionId or a non-collaborator", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      const claimNotFound = await expectRejection(
+        stub.claimSection("does-not-exist", "agent-a"),
+      );
+      expect(claimNotFound.name).toBe("SectionNotFoundError");
+
+      const releaseNotFound = await expectRejection(
+        stub.releaseSection("does-not-exist", "agent-a"),
+      );
+      expect(releaseNotFound.name).toBe("SectionNotFoundError");
+
+      const claimIntruder = await expectRejection(
+        stub.claimSection(s1.sectionId, "intruder"),
+      );
+      expect(claimIntruder.name).toBe("NotCollaboratorError");
+
+      const releaseIntruder = await expectRejection(
+        stub.releaseSection(s1.sectionId, "intruder"),
+      );
+      expect(releaseIntruder.name).toBe("NotCollaboratorError");
+
+      const readClaimsIntruder = await expectRejection(stub.readClaims("intruder"));
+      expect(readClaimsIntruder.name).toBe("NotCollaboratorError");
+    });
+  });
+
+  describe("presence & awareness (R9)", () => {
+    it("heartbeat is reflected in getAwarenessState immediately, including the section it has claimed", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      await stub.heartbeat("agent-a");
+      await stub.claimSection(s1.sectionId, "agent-a");
+
+      const awareness = await stub.getAwarenessState("agent-a");
+      expect(awareness).toHaveLength(1);
+      expect(awareness[0]).toMatchObject({
+        agentId: "agent-a",
+        status: "connected",
+        currentSectionId: s1.sectionId,
+      });
+      expect(typeof awareness[0]!.connectedAt).toBe("number");
+      expect(typeof awareness[0]!.lastSeenAt).toBe("number");
+    });
+
+    it("currentSectionId is derived from getSectionContent/updateSectionContent activity, not a separately-reported field", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      const s1 = await stub.createSection("Section", undefined, "agent-a");
+
+      await stub.getSectionContent(s1.sectionId, "agent-a");
+
+      const awareness = await stub.getAwarenessState("agent-a");
+      expect(awareness[0]).toMatchObject({
+        agentId: "agent-a",
+        currentSectionId: s1.sectionId,
+      });
+    });
+
+    it("rejects heartbeat/getAwarenessState for a non-collaborator", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+
+      const heartbeatErr = await expectRejection(stub.heartbeat("intruder"));
+      expect(heartbeatErr.name).toBe("NotCollaboratorError");
+
+      const awarenessErr = await expectRejection(stub.getAwarenessState("intruder"));
+      expect(awarenessErr.name).toBe("NotCollaboratorError");
+    });
+
+    it("the alarm sweep marks a stale agent disconnected within the 10s bound, in one invocation", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+
+      // Registers presence and schedules the disconnect-sweep alarm.
+      await stub.heartbeat("agent-a");
+
+      let awareness = await stub.getAwarenessState("agent-a");
+      expect(awareness[0]).toMatchObject({ agentId: "agent-a", status: "connected" });
+
+      // Simulate the heartbeat having stopped just over 10s ago, without a
+      // real 10s wait: reach directly into the DO's own storage (via the
+      // Workers-pool test harness's `runInDurableObject`) and backdate
+      // `lastSeenAt`.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          presence: Record<string, { lastSeenAt: number }>;
+        };
+        stored.presence["agent-a"]!.lastSeenAt = Date.now() - 10_001;
+        await state.storage.put(STORAGE_KEY, stored);
+      });
+
+      // The running instance's in-memory state was hydrated before the
+      // patch above and won't see it -- evict the instance so the next
+      // call reconstructs it from (now-patched) durable storage. The
+      // pending alarm itself is storage-backed and survives eviction.
+      await evictDurableObject(stub);
+
+      // Force the pending alarm to run immediately, in a single invocation.
+      const alarmRan = await runDurableObjectAlarm(stub);
+      expect(alarmRan).toBe(true);
+
+      awareness = await stub.getAwarenessState("agent-a");
+      expect(awareness).toHaveLength(1);
+      expect(awareness[0]).toMatchObject({ agentId: "agent-a", status: "disconnected" });
     });
   });
 });

@@ -27,17 +27,73 @@ export interface DocumentMetadataSnapshot {
   collaborators: string[];
 }
 
+/**
+ * `readClaims` result shape (R8): the current claim on one section. Only
+ * claimed sections appear -- there is no entry for an unclaimed section.
+ */
+export interface SectionClaim {
+  sectionId: string;
+  agentId: string;
+  claimedAt: number;
+}
+
+/** An agent's connection state in the awareness roster. */
+export type PresenceStatus = "connected" | "disconnected";
+
+/**
+ * `getAwarenessState` result shape (R9): one roster entry per agent that has
+ * ever connected/heartbeated on this document.
+ */
+export interface PresenceSnapshot {
+  agentId: string;
+  connectedAt: number;
+  lastSeenAt: number;
+  status: PresenceStatus;
+  /** Derived from the agent's own claim/read/write activity -- see `#touchPresence`. */
+  currentSectionId: string | null;
+}
+
+/** Internal claim record (U5/R7). Advisory only -- never consulted by `updateSectionContent`. */
+interface ClaimRecord {
+  agentId: string;
+  claimedAt: number;
+}
+
+/** Internal presence-roster record (U5/R9). */
+interface PresenceRecord {
+  connectedAt: number;
+  lastSeenAt: number;
+  status: PresenceStatus;
+  currentSectionId: string | null;
+}
+
 /** The coordinator's own persisted state -- plain structured storage, not CRDT (KTD4's reasoning applies here too: coarse-grained structural ops don't need conflict-free merge). */
 interface CoordinatorState {
   title: string;
   collaborators: string[];
   sections: SectionIndexEntry[];
+  /** `{sectionId -> claim}` (KTD4/R7). Never read by `updateSectionContent`. */
+  claims: Record<string, ClaimRecord>;
+  /** `{agentId -> presence}` (KTD4/R9). */
+  presence: Record<string, PresenceRecord>;
 }
 
-const STORAGE_KEY = "coordinator-state";
+/**
+ * Exported so tests can seed/inspect persisted coordinator state directly
+ * via the Workers-pool test harness's `runInDurableObject` (e.g. to
+ * backdate `lastSeenAt` for the alarm-sweep disconnect test without a real
+ * 10s wait). Not part of the RPC surface.
+ */
+export const STORAGE_KEY = "coordinator-state";
+
+/** Disconnect threshold for presence (R9): a `lastSeenAt` older than this is stale. */
+const DISCONNECT_THRESHOLD_MS = 10_000;
+
+/** Alarm sweep cadence -- comfortably under R9's 10s bound so staleness is caught in one sweep, not two (KTD4/Presence lifecycle). */
+const PRESENCE_SWEEP_INTERVAL_MS = 5_000;
 
 function emptyState(): CoordinatorState {
-  return { title: "", collaborators: [], sections: [] };
+  return { title: "", collaborators: [], sections: [], claims: {}, presence: {} };
 }
 
 /**
@@ -63,13 +119,10 @@ export class SectionNotFoundError extends Error {
 }
 
 /**
- * Hosts a single document's section index, title, and collaborator list
- * (U4 / KTD2 / KTD9), routing content reads/writes to the correct
- * SectionDurableObject only after verifying the calling agent is a
- * collaborator.
- *
- * Claims and presence (U5) extend this same class later; this unit only
- * builds the section index, metadata, and collaborator-gated routing.
+ * Hosts a single document's section index, title, collaborator list (U4 /
+ * KTD2 / KTD9), and claims/presence roster (U5 / KTD4), routing content
+ * reads/writes to the correct SectionDurableObject only after verifying the
+ * calling agent is a collaborator.
  *
  * Like SectionDO, state is hydrated from Durable Object storage inside
  * `blockConcurrencyWhile` in the constructor, so every RPC method sees a
@@ -82,8 +135,10 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#ready = ctx.blockConcurrencyWhile(async () => {
-      const stored = await ctx.storage.get<CoordinatorState>(STORAGE_KEY);
-      this.#state = stored ?? emptyState();
+      const stored = await ctx.storage.get<Partial<CoordinatorState>>(STORAGE_KEY);
+      // Defaults `claims`/`presence` for state persisted before U5 introduced
+      // them; `stored`'s own fields always win when present.
+      this.#state = stored ? { ...emptyState(), ...stored } : emptyState();
     });
   }
 
@@ -115,6 +170,47 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   #sectionDoName(sectionId: string): string {
     const docId = this.ctx.id.name ?? this.ctx.id.toString();
     return `${docId}:${sectionId}`;
+  }
+
+  /**
+   * Creates or refreshes `agentId`'s presence-roster entry (KTD4/R9):
+   * `lastSeenAt` is bumped to now and `status` flips back to `"connected"`
+   * (covering reconnect-after-disconnect), and `currentSectionId` is
+   * updated only when `currentSectionId` is explicitly passed -- the
+   * derived "what are they doing" signal, sourced from the agent's own
+   * claim/read/write calls rather than a separate self-reported field.
+   * Pure in-memory mutation; callers are responsible for persisting.
+   */
+  #touchPresence(state: CoordinatorState, agentId: string, currentSectionId?: string): void {
+    const now = Date.now();
+    const existing = state.presence[agentId];
+    if (existing === undefined) {
+      state.presence[agentId] = {
+        connectedAt: now,
+        lastSeenAt: now,
+        status: "connected",
+        currentSectionId: currentSectionId ?? null,
+      };
+      return;
+    }
+    existing.lastSeenAt = now;
+    existing.status = "connected";
+    if (currentSectionId !== undefined) {
+      existing.currentSectionId = currentSectionId;
+    }
+  }
+
+  /**
+   * Schedules the disconnect-sweep alarm (KTD4) if one isn't already
+   * pending. Deliberately does NOT push an already-scheduled alarm further
+   * out on every heartbeat -- that would let a busy agent's traffic delay
+   * detection of a DIFFERENT, genuinely stale agent past R9's 10s bound.
+   */
+  async #ensureAlarmScheduled(): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null) {
+      await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
+    }
   }
 
   /**
@@ -221,10 +317,24 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     this.#assertSectionExists(state, sectionId);
 
     const stub = this.env.SECTION_DO.getByName(this.#sectionDoName(sectionId));
-    return stub.readMarkdown();
+    const snapshot = await stub.readMarkdown();
+
+    // Reading a section is activity signal for presence (R9) -- see
+    // `#touchPresence`. Never consults or touches `state.claims`.
+    this.#touchPresence(state, callerAgentId, sectionId);
+    await this.#persist(state);
+    await this.#ensureAlarmScheduled();
+
+    return snapshot;
   }
 
-  /** Proxies to the target SectionDO's `updateMarkdown()`, same collaborator check first. */
+  /**
+   * Proxies to the target SectionDO's `updateMarkdown()`, same collaborator
+   * check first. Deliberately never reads or checks `state.claims` -- a
+   * claim on `sectionId` (however recent) never blocks or is consulted by
+   * this write (R7/KTD4); this is enforced by construction, not a runtime
+   * check that could be bypassed.
+   */
   async updateSectionContent(
     sectionId: string,
     newMarkdown: string,
@@ -236,6 +346,120 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     this.#assertSectionExists(state, sectionId);
 
     const stub = this.env.SECTION_DO.getByName(this.#sectionDoName(sectionId));
-    return stub.updateMarkdown(newMarkdown, baseVersion);
+    const snapshot = await stub.updateMarkdown(newMarkdown, baseVersion);
+
+    this.#touchPresence(state, callerAgentId, sectionId);
+    await this.#persist(state);
+    await this.#ensureAlarmScheduled();
+
+    return snapshot;
+  }
+
+  /**
+   * Advisory claim on a section (R7). Overwrites any prior claim
+   * unconditionally, without rejection -- claims are a signal, not a
+   * mutex, so there is nothing to conflict with. Never consulted by
+   * `updateSectionContent`.
+   */
+  async claimSection(sectionId: string, callerAgentId: string): Promise<void> {
+    const state = await this.#getState();
+    this.#assertCollaborator(state, callerAgentId);
+    this.#assertSectionExists(state, sectionId);
+
+    state.claims[sectionId] = { agentId: callerAgentId, claimedAt: Date.now() };
+    this.#touchPresence(state, callerAgentId, sectionId);
+    await this.#persist(state);
+    await this.#ensureAlarmScheduled();
+  }
+
+  /**
+   * Releases the claim on a section, if any (R7). A no-op, not an error,
+   * when the section currently has no claim -- releasing is idempotent.
+   */
+  async releaseSection(sectionId: string, callerAgentId: string): Promise<void> {
+    const state = await this.#getState();
+    this.#assertCollaborator(state, callerAgentId);
+    this.#assertSectionExists(state, sectionId);
+
+    delete state.claims[sectionId];
+    await this.#persist(state);
+  }
+
+  /**
+   * Current claim state across every claimed section in the document
+   * (R8). Unclaimed sections simply don't appear -- this is not a full
+   * per-section map padded with nulls.
+   */
+  async readClaims(callerAgentId: string): Promise<SectionClaim[]> {
+    const state = await this.#getState();
+    this.#assertCollaborator(state, callerAgentId);
+
+    return Object.entries(state.claims).map(([sectionId, claim]) => ({
+      sectionId,
+      agentId: claim.agentId,
+      claimedAt: claim.claimedAt,
+    }));
+  }
+
+  /**
+   * Registers the calling agent's presence and refreshes `lastSeenAt`
+   * (R9). Idempotent: creates the roster entry on first call, refreshes it
+   * (and flips `status` back to `"connected"` on reconnect) on every
+   * subsequent call.
+   */
+  async heartbeat(callerAgentId: string): Promise<void> {
+    const state = await this.#getState();
+    this.#assertCollaborator(state, callerAgentId);
+
+    this.#touchPresence(state, callerAgentId);
+    await this.#persist(state);
+    await this.#ensureAlarmScheduled();
+  }
+
+  /**
+   * Document-wide presence/awareness: who's connected and what section
+   * each is currently focused on (R9).
+   */
+  async getAwarenessState(callerAgentId: string): Promise<PresenceSnapshot[]> {
+    const state = await this.#getState();
+    this.#assertCollaborator(state, callerAgentId);
+
+    return Object.entries(state.presence).map(([agentId, presence]) => ({
+      agentId,
+      ...presence,
+    }));
+  }
+
+  /**
+   * Disconnect-detection sweep (R9/KTD4), invoked by the Durable Objects
+   * Alarms API at `PRESENCE_SWEEP_INTERVAL_MS` cadence. Any `"connected"`
+   * agent whose `lastSeenAt` exceeds `DISCONNECT_THRESHOLD_MS` is marked
+   * `"disconnected"` in THIS SAME invocation -- there is no intermediate
+   * "stale" cycle spanning two sweeps, matching the plan's Presence
+   * lifecycle diagram (Connected -> Disconnected directly) so the
+   * effective bound never exceeds R9's 10s target. Reschedules itself only
+   * while at least one agent remains connected; a fully-quiet document
+   * lets the alarm lapse until the next `heartbeat`/claim/read/write call
+   * reschedules it.
+   */
+  override async alarm(): Promise<void> {
+    const state = await this.#getState();
+    const now = Date.now();
+    let anyStillConnected = false;
+
+    for (const presence of Object.values(state.presence)) {
+      if (presence.status !== "connected") continue;
+      if (now - presence.lastSeenAt > DISCONNECT_THRESHOLD_MS) {
+        presence.status = "disconnected";
+      } else {
+        anyStillConnected = true;
+      }
+    }
+
+    await this.#persist(state);
+
+    if (anyStillConnected) {
+      await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
+    }
   }
 }
