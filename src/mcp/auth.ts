@@ -1,15 +1,15 @@
 /**
  * KTD9's minimal API-key-per-agent auth, applied at the MCP transport
- * boundary (U7) -- BEFORE any request reaches `AgentDocMcpServer` (the
+ * boundary (U7) -- BEFORE any request reaches `AmethystMcpServer` (the
  * `McpAgent` Durable Object) or any content-bearing DO.
  *
  * Transport convention (a deliberate choice, since KTD9 leaves it
  * unspecified): a caller sends two headers on every request to `/mcp`:
  *
- *   X-AgentDoc-Agent-Id: <agentId>
+ *   X-Amethyst-Agent-Id: <agentId>
  *   Authorization: Bearer <raw-api-key>
  *
- * The agent asserts its own identity via `X-AgentDoc-Agent-Id`; the bearer
+ * The agent asserts its own identity via `X-Amethyst-Agent-Id`; the bearer
  * token is the raw key minted for that identity (see
  * `RegistryDurableObject.mintApiKey`, exposed out-of-band via the `/admin`
  * route in `src/index.ts`, never through an MCP tool -- KTD9 states keys
@@ -27,7 +27,7 @@
 import type { Env } from "../types.ts";
 import { REGISTRY_NAME } from "./tools/shared.ts";
 
-export const AGENT_ID_HEADER = "x-agentdoc-agent-id";
+export const AGENT_ID_HEADER = "x-amethyst-agent-id";
 
 export type AuthOutcome = { ok: true; callerAgentId: string } | { ok: false; message: string };
 

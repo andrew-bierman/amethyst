@@ -6,10 +6,10 @@
  * resolves to the empty `Cloudflare.Env` declared by `@cloudflare/workers-types`
  * and binding property access (e.g. `env.SECTION_DO`) doesn't type-check.
  */
-import type { Env as AgentDocEnv } from "./types.ts";
+import type { Env as AmethystEnv } from "./types.ts";
 
 declare global {
   namespace Cloudflare {
-    interface Env extends AgentDocEnv {}
+    interface Env extends AmethystEnv {}
   }
 }

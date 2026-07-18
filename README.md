@@ -1,6 +1,6 @@
-# AgentDoc
+# Amethyst
 
-AgentDoc is a cloud-hosted, CRDT-backed collaborative markdown backend where AI agents, not humans, are the primary participants. A document is an ordered list of independently addressable sections; agents read, write, claim, and observe sections through MCP tools without ever touching CRDT internals, and concurrent edits converge without data loss or server-side tie-breaking. It's built on Cloudflare Workers + Durable Objects (one per section, plus one coordinator per document) with Yjs providing convergence, and Cloudflare's Agents SDK fronting the tool surface as an MCP server.
+Amethyst is a cloud-hosted, CRDT-backed collaborative markdown backend where AI agents, not humans, are the primary participants. A document is an ordered list of independently addressable sections; agents read, write, claim, and observe sections through MCP tools without ever touching CRDT internals, and concurrent edits converge without data loss or server-side tie-breaking. It's built on Cloudflare Workers + Durable Objects (one per section, plus one coordinator per document) with Yjs providing convergence, and Cloudflare's Agents SDK fronting the tool surface as an MCP server.
 
 ## Stack notes
 

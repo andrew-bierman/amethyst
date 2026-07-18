@@ -1,5 +1,5 @@
 ---
-title: AgentDoc Backend - Plan
+title: Amethyst Backend - Plan
 type: feat
 date: 2026-07-18
 artifact_contract: ce-unified-plan/v1
@@ -8,11 +8,11 @@ execution: code
 product_contract_source: ce-plan-bootstrap
 ---
 
-# AgentDoc Backend - Plan
+# Amethyst Backend - Plan
 
 ## Goal Capsule
 
-- Objective: ship a working Cloudflare Workers + Durable Objects backend, fronted by an MCP server, that implements AgentDoc's document/section/coordination/change-awareness tool surface and satisfies all five PRD success criteria.
+- Objective: ship a working Cloudflare Workers + Durable Objects backend, fronted by an MCP server, that implements Amethyst's document/section/coordination/change-awareness tool surface and satisfies all five PRD success criteria.
 - Authority hierarchy: the Product Contract below (derived from the user's PRD) is the source of product intent; the Key Technical Decisions in the Planning Contract govern architecture; implementer judgment applies only to the items listed in Open Questions.
 - Stop conditions: pause and surface a blocker if implementation discovers a KTD is structurally wrong (for example, `prosemirror-model`/`y-prosemirror` proving unable to run correctly in the Workers runtime, per U2's first spike) rather than silently working around it.
 - Execution profile: U1 is scaffolding-first; U2 onward is test-scenario-driven, since CRDT merge correctness is the load-bearing property of the whole system and needs proof, not just implementation.
@@ -24,7 +24,7 @@ product_contract_source: ce-plan-bootstrap
 
 ### Summary
 
-AgentDoc is a cloud-hosted, CRDT-backed collaborative markdown backend where AI agents, not humans, are the primary participants. A document is an ordered list of independently addressable sections; agents read, write, claim, and observe sections through MCP tools without ever touching CRDT internals, and concurrent edits converge without data loss or server-side tie-breaking.
+Amethyst is a cloud-hosted, CRDT-backed collaborative markdown backend where AI agents, not humans, are the primary participants. A document is an ordered list of independently addressable sections; agents read, write, claim, and observe sections through MCP tools without ever touching CRDT internals, and concurrent edits converge without data loss or server-side tie-breaking.
 
 ### Problem Frame
 
@@ -110,7 +110,7 @@ Verdict: the individual building blocks exist, but this specific combination is 
 
 ### Key Technical Decisions
 
-- **KTD1 — Document model: ProseMirror's `Node`/`Fragment`/`Schema` (via `prosemirror-model`), synced through `y-prosemirror`'s existing Yjs binding (`Y.XmlFragment`) — not a hand-rolled mdast-to-Yjs mapping, not block-level text chunking, not a single flat `Y.Text`.** No library exists for mapping a markdown AST (mdast) directly to Yjs shared types (confirmed: no `y-mdast`/`yjs-mdast`/`remark-yjs` package anywhere), so a raw-mdast approach would mean hand-building both the tree-to-Yjs mapping and the structural merge logic from scratch. ProseMirror avoids this: its document model is confirmed environment-agnostic (`prosemirror-model`'s only runtime dependency is `orderedmap`; no DOM requirement in its core `Node`/`Fragment`/`Schema` classes), and `y-prosemirror` exports standalone conversion functions (`prosemirrorJSONToYDoc`, `yDocToProsemirrorJSON`, `prosemirrorToYXmlFragment`, and the reverse) that operate on a plain `Y.Doc`/`Y.XmlFragment` and a ProseMirror document with no live `EditorView` required — the same headless pattern Hocuspocus uses for its server-side hooks. Choosing ProseMirror's schema means AgentDoc reuses `y-prosemirror`'s already-hardened, production-proven structural CRDT merge logic (used by Tiptap, BlockNote, and every serious Yjs-backed editor) instead of inventing an equivalent from zero. `prosemirror-markdown` (built on `markdown-it`) parses agent-submitted markdown into a ProseMirror doc and serializes the live doc back to markdown at the two boundaries (agent write-in, agent read-out) — the schema is constrained to what markdown can express, so no rich-text/embed/database universe leaks through R1's "markdown is canonical" boundary the way it would in a Notion-style arbitrary block schema. A second, deliberate payoff: because the stored representation is the same one Milkdown, Tiptap, or any other `y-prosemirror`-based editor already expects, a future human-facing frontend can connect directly via a standard y-websocket endpoint with zero backend rework — AgentDoc becomes a usable backend for that whole editor ecosystem, not a bespoke agent-only format. Automerge has no equivalent partial-loading concept and documents a scaling penalty for granular multi-document modeling (its own PushPin project); Loro has strong performance claims but no evidenced Cloudflare Workers/WASM ecosystem story.
+- **KTD1 — Document model: ProseMirror's `Node`/`Fragment`/`Schema` (via `prosemirror-model`), synced through `y-prosemirror`'s existing Yjs binding (`Y.XmlFragment`) — not a hand-rolled mdast-to-Yjs mapping, not block-level text chunking, not a single flat `Y.Text`.** No library exists for mapping a markdown AST (mdast) directly to Yjs shared types (confirmed: no `y-mdast`/`yjs-mdast`/`remark-yjs` package anywhere), so a raw-mdast approach would mean hand-building both the tree-to-Yjs mapping and the structural merge logic from scratch. ProseMirror avoids this: its document model is confirmed environment-agnostic (`prosemirror-model`'s only runtime dependency is `orderedmap`; no DOM requirement in its core `Node`/`Fragment`/`Schema` classes), and `y-prosemirror` exports standalone conversion functions (`prosemirrorJSONToYDoc`, `yDocToProsemirrorJSON`, `prosemirrorToYXmlFragment`, and the reverse) that operate on a plain `Y.Doc`/`Y.XmlFragment` and a ProseMirror document with no live `EditorView` required — the same headless pattern Hocuspocus uses for its server-side hooks. Choosing ProseMirror's schema means Amethyst reuses `y-prosemirror`'s already-hardened, production-proven structural CRDT merge logic (used by Tiptap, BlockNote, and every serious Yjs-backed editor) instead of inventing an equivalent from zero. `prosemirror-markdown` (built on `markdown-it`) parses agent-submitted markdown into a ProseMirror doc and serializes the live doc back to markdown at the two boundaries (agent write-in, agent read-out) — the schema is constrained to what markdown can express, so no rich-text/embed/database universe leaks through R1's "markdown is canonical" boundary the way it would in a Notion-style arbitrary block schema. A second, deliberate payoff: because the stored representation is the same one Milkdown, Tiptap, or any other `y-prosemirror`-based editor already expects, a future human-facing frontend can connect directly via a standard y-websocket endpoint with zero backend rework — Amethyst becomes a usable backend for that whole editor ecosystem, not a bespoke agent-only format. Automerge has no equivalent partial-loading concept and documents a scaling penalty for granular multi-document modeling (its own PushPin project); Loro has strong performance claims but no evidenced Cloudflare Workers/WASM ecosystem story.
   - Serialization is canonical/opinionated (Prettier-for-markdown style), not byte-preserving: list marker style, emphasis style, and blank-line spacing normalize to one consistent form on every read. This is treated as a feature, not a defect — with many agents each having their own formatting habits, canonical output means `get_diff_since` (R11) surfaces real content changes rather than incidental style noise from whichever agent wrote last.
   - Content `prosemirror-markdown`'s schema doesn't model (YAML frontmatter, math, custom containers, any raw HTML the schema can't represent) is preserved as a verbatim opaque pass-through node rather than dropped or mangled — this is what makes importing an arbitrary existing `.md` file safe: unsupported constructs round-trip exactly as-authored (merging only coarsely if two agents concurrently touch that same opaque block, an acceptable rare edge case), never silently corrupted or lost. `prosemirror-view` must be an installed (but never instantiated) dependency of `y-prosemirror` even in headless use — confirmed its module-scope browser-global access is guard-checked, so importing it should not throw in a Workers isolate, but this is unverified in workerd specifically and is called out as a risk below.
   - Alternative considered: hand-rolled mdast(`remark`)-to-raw-Yjs-primitives mapping — rejected once research confirmed no such library exists; would require building both the tree-to-Yjs mapping and the diff/merge logic from scratch, duplicating what `y-prosemirror` already solves.
@@ -201,7 +201,7 @@ The transition to Disconnected happens within one alarm invocation once the 10s 
 ### Output Structure
 
 ```
-agentdoc/
+amethyst/
   package.json
   wrangler.toml
   tsconfig.json

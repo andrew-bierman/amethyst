@@ -1,6 +1,6 @@
 /**
  * U7 wires U6's `subscribe`/`getDiffSince` (`src/mcp/tools/change-awareness.ts`)
- * into `AgentDocMcpServer` as the `subscribe`/`get_diff_since` MCP tools
+ * into `AmethystMcpServer` as the `subscribe`/`get_diff_since` MCP tools
  * (`src/mcp/server.ts`), adding an `assertKnownDocument` gate before each
  * call so an unknown docId gets a clear `DocumentNotFoundError` instead of
  * the less specific `NotCollaboratorError` an unregistered docId's

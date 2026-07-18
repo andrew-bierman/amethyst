@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "agentdoc",
+  "name": "amethyst",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-18",
   "compatibility_flags": ["nodejs_compat"],
@@ -18,7 +18,7 @@
       { "name": "SECTION_DO", "class_name": "SectionDurableObject" },
       { "name": "DOCUMENT_COORDINATOR_DO", "class_name": "DocumentCoordinatorDurableObject" },
       { "name": "REGISTRY_DO", "class_name": "RegistryDurableObject" },
-      { "name": "MCP_OBJECT", "class_name": "AgentDocMcpServer" }
+      { "name": "MCP_OBJECT", "class_name": "AmethystMcpServer" }
     ]
   },
   "migrations": [
@@ -28,7 +28,7 @@
     },
     {
       "tag": "v2",
-      "new_sqlite_classes": ["RegistryDurableObject", "AgentDocMcpServer"]
+      "new_sqlite_classes": ["RegistryDurableObject", "AmethystMcpServer"]
     }
   ]
 }

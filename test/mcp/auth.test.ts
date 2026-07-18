@@ -34,7 +34,7 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
 
   it("rejects a request missing the Authorization header even with an agent-id header", async () => {
     const outcome = await authenticateRequest(
-      new Request("https://worker.example/mcp", { headers: { "x-agentdoc-agent-id": "agent-a" } }),
+      new Request("https://worker.example/mcp", { headers: { "x-amethyst-agent-id": "agent-a" } }),
       env,
     );
     expect(outcome.ok).toBe(false);
@@ -46,7 +46,7 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
 
     const outcome = await authenticateRequest(
       new Request("https://worker.example/mcp", {
-        headers: { "x-agentdoc-agent-id": agentId, authorization: "Bearer wrong-key" },
+        headers: { "x-amethyst-agent-id": agentId, authorization: "Bearer wrong-key" },
       }),
       env,
     );
@@ -56,7 +56,7 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
   it("rejects a request for an agent that never had a key minted", async () => {
     const outcome = await authenticateRequest(
       new Request("https://worker.example/mcp", {
-        headers: { "x-agentdoc-agent-id": "never-minted-agent", authorization: "Bearer anything" },
+        headers: { "x-amethyst-agent-id": "never-minted-agent", authorization: "Bearer anything" },
       }),
       env,
     );
@@ -69,7 +69,7 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
 
     const outcome = await authenticateRequest(
       new Request("https://worker.example/mcp", {
-        headers: { "x-agentdoc-agent-id": agentId, authorization: `Bearer ${rawKey}` },
+        headers: { "x-amethyst-agent-id": agentId, authorization: `Bearer ${rawKey}` },
       }),
       env,
     );
@@ -107,7 +107,7 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
     try {
       const request = new Request("https://worker.example/mcp", {
         method: "POST",
-        headers: { "x-agentdoc-agent-id": agentId, authorization: "Bearer wrong-key" },
+        headers: { "x-amethyst-agent-id": agentId, authorization: "Bearer wrong-key" },
       });
       const ctx = createExecutionContext();
       const response = await worker.fetch(request, env, ctx);
@@ -149,7 +149,7 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
       const response = await worker.fetch(
         new Request(`https://worker.example/admin/agents/${agentId}/api-key`, {
           method: "POST",
-          headers: { "x-agentdoc-admin-secret": env.ADMIN_SECRET },
+          headers: { "x-amethyst-admin-secret": env.ADMIN_SECRET },
         }),
         env,
         ctx,
@@ -162,7 +162,7 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
 
       const outcome = await authenticateRequest(
         new Request("https://worker.example/mcp", {
-          headers: { "x-agentdoc-agent-id": agentId, authorization: `Bearer ${body.apiKey}` },
+          headers: { "x-amethyst-agent-id": agentId, authorization: `Bearer ${body.apiKey}` },
         }),
         env,
       );

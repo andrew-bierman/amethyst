@@ -1,6 +1,6 @@
 # Residual Review Findings
 
-Source: `ce-code-review` run `20260718-161239-3a8bda7d`, against plan `docs/plans/2026-07-18-001-feat-agentdoc-backend-plan.md`, branch `feat/agentdoc-backend` at commit `f15f1f6`.
+Source: `ce-code-review` run `20260718-161239-3a8bda7d`, against plan `docs/plans/2026-07-18-001-feat-amethyst-backend-plan.md`, branch `feat/amethyst-backend` at commit `f15f1f6`.
 
 No issue tracker is configured for this repository (no remote, no documented tracker), so these actionable findings — flagged `downstream-resolver` but not auto-applied by the LFG pipeline's review-followup step — are recorded here as the durable sink, per the tracker-defer fallback chain's `no_sink` outcome.
 

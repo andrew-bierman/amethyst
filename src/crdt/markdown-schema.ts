@@ -1,7 +1,7 @@
 /**
- * ProseMirror schema + markdown parser/serializer for AgentDoc sections (U2).
+ * ProseMirror schema + markdown parser/serializer for Amethyst sections (U2).
  *
- * Covers CommonMark + the GFM extensions AgentDoc needs (tables, strikethrough,
+ * Covers CommonMark + the GFM extensions Amethyst needs (tables, strikethrough,
  * task lists) plus an opaque pass-through node/mark for anything the parser
  * can't map to a first-class node (YAML frontmatter, `:::` custom containers,
  * unrecognized raw HTML) -- see KTD1: nothing an agent submits is ever

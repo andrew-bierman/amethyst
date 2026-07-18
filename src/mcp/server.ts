@@ -1,5 +1,5 @@
 /**
- * The AgentDoc MCP server (U7): registers the full PRD tool surface
+ * The Amethyst MCP server (U7): registers the full PRD tool surface
  * (documents, sections, coordination, change-awareness) on Cloudflare's
  * Agents SDK `McpAgent` (KTD7), Streamable HTTP transport.
  *
@@ -34,7 +34,7 @@ import { addCollaborator, createDocument, getDocumentMetadata, listDocuments } f
 import { createSection, deleteSection, listSections, readSection, updateSection } from "./tools/sections.ts";
 
 /** Per-session auth context threaded onto this DO via `ctx.props` (see the module comment). */
-interface AgentDocMcpProps extends Record<string, unknown> {
+interface AmethystMcpProps extends Record<string, unknown> {
   callerAgentId: string;
 }
 
@@ -66,14 +66,14 @@ async function runTool<T>(fn: () => Promise<T>) {
   }
 }
 
-export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> {
-  server = new McpServer({ name: "agentdoc", version: "0.1.0" });
+export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> {
+  server = new McpServer({ name: "amethyst", version: "0.1.0" });
 
   /** Reads the identity resolved by `authenticateRequest` (`src/index.ts`). Throws (surfaced as a tool error, per `runTool`) if a session somehow reaches a tool call without it -- this should be unreachable given the Worker-level auth gate, but fails loud rather than silently proxying an empty caller id into a DO call. */
   #callerAgentId(): string {
     const id = this.props?.callerAgentId;
     if (!id) {
-      throw new Error("AgentDoc MCP session is missing an authenticated agent identity.");
+      throw new Error("Amethyst MCP session is missing an authenticated agent identity.");
     }
     return id;
   }
@@ -85,7 +85,7 @@ export class AgentDocMcpServer extends McpAgent<Env, unknown, AgentDocMcpProps> 
       "create_document",
       {
         description:
-          "Creates a new AgentDoc document, registering the caller as its first collaborator. Returns the new docId and title.",
+          "Creates a new Amethyst document, registering the caller as its first collaborator. Returns the new docId and title.",
         inputSchema: { title: z.string() },
       },
       async ({ title }) => runTool(() => createDocument(this.env, title, this.#callerAgentId())),

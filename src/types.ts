@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript types for AgentDoc: the Worker environment bindings only.
+ * Shared TypeScript types for Amethyst: the Worker environment bindings only.
  * Per-domain result shapes (a section's content/version, document metadata,
  * etc.) live alongside the Durable Object/tool code that defines them, e.g.
  * `SectionSnapshot` in `durable-objects/section-do.ts`.
@@ -8,7 +8,7 @@
 import type { DocumentCoordinatorDurableObject } from "./durable-objects/document-coordinator-do.ts";
 import type { RegistryDurableObject } from "./durable-objects/registry-do.ts";
 import type { SectionDurableObject } from "./durable-objects/section-do.ts";
-import type { AgentDocMcpServer } from "./mcp/server.ts";
+import type { AmethystMcpServer } from "./mcp/server.ts";
 
 /**
  * Worker environment bindings, as declared in wrangler.jsonc.
@@ -21,7 +21,7 @@ export interface Env {
   /** Singleton (always addressed via `getByName("global")`) document registry + API-key store (U7). */
   REGISTRY_DO: DurableObjectNamespace<RegistryDurableObject>;
   /** One Durable Object instance per MCP client session (Cloudflare Agents SDK `McpAgent`, U7). */
-  MCP_OBJECT: DurableObjectNamespace<AgentDocMcpServer>;
+  MCP_OBJECT: DurableObjectNamespace<AmethystMcpServer>;
   /**
    * Shared secret gating the out-of-band `/admin/agents/:agentId/api-key`
    * minting route in `src/index.ts` (KTD9: keys are generated out-of-band,

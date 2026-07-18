@@ -1,5 +1,5 @@
 import { authenticateRequest } from "./mcp/auth.ts";
-import { AgentDocMcpServer } from "./mcp/server.ts";
+import { AmethystMcpServer } from "./mcp/server.ts";
 import { REGISTRY_NAME } from "./mcp/tools/shared.ts";
 import { timingSafeEqual } from "./shared/timing-safe-equal.ts";
 import type { Env } from "./types.ts";
@@ -7,9 +7,9 @@ import type { Env } from "./types.ts";
 export { DocumentCoordinatorDurableObject } from "./durable-objects/document-coordinator-do.ts";
 export { RegistryDurableObject } from "./durable-objects/registry-do.ts";
 export { SectionDurableObject } from "./durable-objects/section-do.ts";
-export { AgentDocMcpServer } from "./mcp/server.ts";
+export { AmethystMcpServer } from "./mcp/server.ts";
 
-const mcpHandler = AgentDocMcpServer.serve("/mcp");
+const mcpHandler = AmethystMcpServer.serve("/mcp");
 
 function unauthorized(message: string): Response {
   return Response.json({ jsonrpc: "2.0", error: { code: -32001, message }, id: null }, { status: 401 });
@@ -27,7 +27,7 @@ function unauthorized(message: string): Response {
  * here and is never stored or logged in plaintext afterward.
  */
 async function handleMintApiKey(request: Request, env: Env, agentId: string): Promise<Response> {
-  const providedSecret = request.headers.get("x-agentdoc-admin-secret");
+  const providedSecret = request.headers.get("x-amethyst-admin-secret");
   if (!env.ADMIN_SECRET || !providedSecret || !timingSafeEqual(providedSecret, env.ADMIN_SECRET)) {
     return new Response("Unauthorized", { status: 401 });
   }
@@ -58,7 +58,7 @@ export default {
       // Object via `ctx.props` -- the exact mechanism `McpAgent.serve()`
       // itself reads internally (`getAgentByName(namespace, name, { props:
       // ctx.props, ... })`) and the same one `OAuthProvider` relies on for
-      // its own auth model. Every tool handler in `AgentDocMcpServer` reads
+      // its own auth model. Every tool handler in `AmethystMcpServer` reads
       // `this.props.callerAgentId` -- never a raw key. `ExecutionContext`
       // doesn't declare `.props` in its ambient type, hence the cast.
       (ctx as ExecutionContext & { props?: Record<string, unknown> }).props = {
