@@ -1,5 +1,6 @@
 import { ApplicationError } from "../application/errors.ts";
 import { AmethystApplication, apiKeyCaller } from "../application/operations.ts";
+import { resolveHumanSession } from "../auth/human-session.ts";
 import { LEGACY_TENANT_ID } from "../auth/tenant.ts";
 import type { CallerContext } from "../contracts/operations.ts";
 import { exchangeBrowserInviteInputSchema } from "../contracts/operations.ts";
@@ -102,15 +103,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return exchangeInvite(request, url, env);
   }
   const cookieToken = readCookie(request.headers.get("cookie"), SESSION_COOKIE);
-  let caller:
-    | ReturnType<typeof apiKeyCaller>
-    | {
-        tenantId: typeof LEGACY_TENANT_ID;
-        principalId: string;
-        authentication: "browser-session";
-        sessionId: string;
-        documentScope: string;
-      };
+  let caller: CallerContext;
   if (cookieToken) {
     const mutation = !["GET", "HEAD", "OPTIONS"].includes(request.method);
     if (mutation && origin !== url.origin) {
@@ -141,9 +134,17 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       });
     }
   } else {
-    const auth = await authenticateRequest(request, env);
-    if (!auth.ok) return jsonError(401, "unauthorized", "Valid API credentials are required.");
-    caller = apiKeyCaller(auth.callerAgentId);
+    const humanSession = await resolveHumanSession(request, env);
+    if (humanSession.kind === "tenant-required") {
+      return jsonError(403, "tenant_required", "An active organization membership is required.");
+    }
+    if (humanSession.kind === "active") {
+      caller = humanSession.caller;
+    } else {
+      const auth = await authenticateRequest(request, env);
+      if (!auth.ok) return jsonError(401, "unauthorized", "Valid API credentials are required.");
+      caller = apiKeyCaller(auth.callerAgentId);
+    }
   }
   const app = new AmethystApplication(env);
 

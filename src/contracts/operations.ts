@@ -52,7 +52,7 @@ export interface CallerContext {
   /** Immutable tenant authority established by authentication, never request input. */
   tenantId: TenantId;
   principalId: string;
-  authentication: "api-key" | "browser-session" | "internal";
+  authentication: "api-key" | "browser-session" | "human-session" | "internal";
   sessionId?: string;
   /** Browser sessions are capability credentials for exactly one document. */
   documentScope?: string;

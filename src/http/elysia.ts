@@ -1,6 +1,7 @@
 import { type Context, Elysia, t } from "elysia";
 import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
 import type { AmethystApplication } from "../application/operations.ts";
+import { resolveHumanSession } from "../auth/human-session.ts";
 import {
   addCollaboratorInputSchema,
   createBrowserInviteInputSchema,
@@ -37,8 +38,8 @@ function cookieValue(header: string | null, name: string): string | undefined {
   return undefined;
 }
 
-function preflightError(status: number, message: string): Response {
-  return Response.json({ error: { code: "unauthorized", message, retryable: false } }, { status });
+function preflightError(status: number, message: string, code = "unauthorized"): Response {
+  return Response.json({ error: { code, message, retryable: false } }, { status });
 }
 
 async function preflightAuthentication(request: Request, env: Env): Promise<Response | undefined> {
@@ -67,6 +68,11 @@ async function preflightAuthentication(request: Request, env: Env): Promise<Resp
       mutation ? (request.headers.get("x-amethyst-csrf") ?? "") : undefined,
     );
     return session.ok ? undefined : preflightError(401, "Valid browser session is required.");
+  }
+  const humanSession = await resolveHumanSession(request, env);
+  if (humanSession.kind === "active") return undefined;
+  if (humanSession.kind === "tenant-required") {
+    return preflightError(403, "An active organization membership is required.", "tenant_required");
   }
   const authentication = await authenticateRequest(request, env);
   return authentication.ok ? undefined : preflightError(401, "Valid API credentials are required.");
