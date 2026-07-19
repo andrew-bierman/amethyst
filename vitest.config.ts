@@ -38,7 +38,11 @@ export default defineConfig({
         d1Databases: ["AUTH_DB"],
         // Tests inject a non-production operator secret because committed
         // Wrangler configuration deliberately contains no ADMIN_SECRET.
-        bindings: { ADMIN_SECRET: "test-only-admin-secret" },
+        bindings: {
+          ADMIN_SECRET: "test-only-admin-secret",
+          BETTER_AUTH_SECRET: "amethyst-test-secret-is-at-least-32-characters",
+          BETTER_AUTH_URL: "https://amethyst.test",
+        },
       },
     }),
   ],

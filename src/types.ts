@@ -16,6 +16,10 @@ import type { AmethystMcpServer } from "./mcp/server.ts";
 export interface Env {
   /** Better Auth human identities, sessions, organizations, and memberships. */
   AUTH_DB?: D1Database;
+  /** Session-signing secret; required before the human auth routes are enabled. */
+  BETTER_AUTH_SECRET?: string;
+  /** Canonical public Worker origin used for auth callbacks and redirects. */
+  BETTER_AUTH_URL?: string;
   /** One Durable Object instance per document section. */
   SECTION_DO: DurableObjectNamespace<SectionDurableObject>;
   /** One Durable Object instance per document, coordinating its sections. */

@@ -1,3 +1,4 @@
+import { createAmethystAuth } from "./auth/better-auth.ts";
 import { getElysiaApi } from "./http/elysia.ts";
 import { handleApiRequest } from "./http/router.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
@@ -58,6 +59,26 @@ function unauthorized(message: string): Response {
  */
 function safeError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message, retryable: false } }, { status });
+}
+
+function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> | Response {
+  if (!env.AUTH_DB || !env.BETTER_AUTH_SECRET?.trim() || !env.BETTER_AUTH_URL?.trim()) {
+    return safeError(503, "auth_unavailable", "Human authentication is not configured.");
+  }
+
+  try {
+    const baseURL = new URL(env.BETTER_AUTH_URL);
+    if (baseURL.pathname !== "/" || baseURL.search || baseURL.hash) {
+      return safeError(503, "auth_unavailable", "Human authentication is not configured.");
+    }
+    return createAmethystAuth({
+      database: env.AUTH_DB,
+      secret: env.BETTER_AUTH_SECRET,
+      baseURL: baseURL.origin,
+    }).handler(request);
+  } catch {
+    return safeError(503, "auth_unavailable", "Human authentication is not configured.");
+  }
 }
 
 function authorizeOperator(
@@ -182,6 +203,10 @@ export default {
     // Object access when required environment configuration is invalid.
     if (configuration.length > 0) {
       return safeError(503, "configuration_error", "Required Worker configuration is invalid.");
+    }
+
+    if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
+      return handleHumanAuthRequest(request, env);
     }
 
     const credentialMatch = /^\/admin\/agents\/([^/]+)\/api-key$/.exec(url.pathname);
