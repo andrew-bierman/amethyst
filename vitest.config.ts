@@ -35,6 +35,7 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        d1Databases: ["AUTH_DB"],
         // Tests inject a non-production operator secret because committed
         // Wrangler configuration deliberately contains no ADMIN_SECRET.
         bindings: { ADMIN_SECRET: "test-only-admin-secret" },

@@ -14,6 +14,8 @@ import type { AmethystMcpServer } from "./mcp/server.ts";
  * Worker environment bindings, as declared in wrangler.jsonc.
  */
 export interface Env {
+  /** Better Auth human identities, sessions, organizations, and memberships. */
+  AUTH_DB?: D1Database;
   /** One Durable Object instance per document section. */
   SECTION_DO: DurableObjectNamespace<SectionDurableObject>;
   /** One Durable Object instance per document, coordinating its sections. */
