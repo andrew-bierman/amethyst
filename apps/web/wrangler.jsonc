@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "amethyst-web-local",
+  "main": "src/server-entry.ts",
+  "compatibility_date": "2026-07-18",
+  "compatibility_flags": ["nodejs_compat"],
+  "services": [{ "binding": "AMETHYST_API", "service": "amethyst-local" }],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true }
+  },
+  "env": {
+    "staging": {
+      "name": "amethyst-web-staging",
+      "services": [{ "binding": "AMETHYST_API", "service": "amethyst-staging" }],
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": true }
+      }
+    },
+    "production": {
+      "name": "amethyst-web-production",
+      "services": [{ "binding": "AMETHYST_API", "service": "amethyst-production" }],
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": true }
+      }
+    }
+  }
+}

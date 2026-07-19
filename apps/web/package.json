@@ -1,0 +1,36 @@
+{
+  "name": "@amethyst/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build && bun run check:client-boundary && tsc --noEmit",
+    "build:staging": "vite build --mode staging && bun run check:client-boundary && tsc --noEmit",
+    "build:production": "vite build --mode production && bun run check:client-boundary && tsc --noEmit",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "cf-typegen": "wrangler types",
+    "check:client-boundary": "bun run scripts/check-client-boundary.mjs"
+  },
+  "dependencies": {
+    "@amethyst/sdk": "workspace:*",
+    "@milkdown/kit": "7.21.3",
+    "@milkdown/react": "7.21.3",
+    "@tanstack/react-router": "1.170.18",
+    "@tanstack/react-start": "1.168.30",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.45.1",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.4",
+    "typescript": "5.9.3",
+    "vite": "8.1.5",
+    "vitest": "4.1.10",
+    "wrangler": "4.112.0"
+  }
+}
