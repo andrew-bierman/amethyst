@@ -481,6 +481,9 @@ export const markdownSerializer = new MarkdownSerializer(
       state.write(node.attrs.raw as string);
       state.closeBlock(node);
     },
+    opaque_inline(state, node) {
+      state.write(node.attrs.raw as string);
+    },
     text(state, node) {
       // @ts-expect-error -- see MarkdownSerializerStateCtor note above.
       state.text(node.text as string, !state.inAutolink);

@@ -11,6 +11,7 @@ import {
   encodeSectionDoc,
   getBaseVersion,
   getLiveDoc,
+  MarkdownConflictError,
   renderMarkdown,
 } from "../../src/crdt/section-doc.ts";
 import { isAtLeastAsRecentAs } from "../../src/crdt/state-vector.ts";
@@ -186,6 +187,59 @@ describe("section-doc: convergence (core proof, KTD3)", () => {
 
     const finalDoc = parseMarkdown(result);
     expect(() => finalDoc.check()).not.toThrow();
+  });
+
+  it("rejects directly overlapping intent with actionable recovery and leaves the live document unchanged", () => {
+    const section = createSectionDoc("The estimate is three days.");
+    const sharedBase = getBaseVersion(section);
+
+    applyMarkdown(section, sharedBase, "The estimate is five days.");
+    const liveBeforeConflict = renderMarkdown(section);
+    const versionBeforeConflict = getBaseVersion(section);
+
+    let conflict: MarkdownConflictError | undefined;
+    try {
+      applyMarkdown(section, sharedBase, "The estimate is eight days.");
+    } catch (error) {
+      if (error instanceof MarkdownConflictError) conflict = error;
+      else throw error;
+    }
+
+    expect(conflict).toBeInstanceOf(MarkdownConflictError);
+    expect(conflict?.code).toBe("overlapping_changes");
+    expect(conflict?.recovery).toBe("re_read_and_retry");
+    expect(conflict?.currentMarkdown).toBe(liveBeforeConflict);
+    expect(conflict?.currentBaseVersion).toEqual(versionBeforeConflict);
+    expect(renderMarkdown(section)).toBe(liveBeforeConflict);
+    expect(getBaseVersion(section)).toEqual(versionBeforeConflict);
+  });
+
+  it("preserves separated stale edits around a concurrent middle-block edit", () => {
+    const section = createSectionDoc("Alpha baseline.\n\nMiddle baseline.\n\nOmega baseline.");
+    const sharedBase = getBaseVersion(section);
+
+    applyMarkdown(section, sharedBase, "Alpha baseline.\n\nMiddle CONCURRENT.\n\nOmega baseline.");
+    const merged = applyMarkdown(
+      section,
+      sharedBase,
+      "Alpha STALE-EDIT.\n\nMiddle baseline.\n\nOmega STALE-EDIT.",
+    );
+
+    expect(merged.markdown).toContain("Alpha STALE-EDIT.");
+    expect(merged.markdown).toContain("Middle CONCURRENT.");
+    expect(merged.markdown).toContain("Omega STALE-EDIT.");
+  });
+
+  it("treats identical concurrent intent as already satisfied", () => {
+    const section = createSectionDoc("Original.");
+    const sharedBase = getBaseVersion(section);
+    const target = "Same replacement.";
+
+    applyMarkdown(section, sharedBase, target);
+    const result = applyMarkdown(section, sharedBase, target);
+
+    expect(result.markdown).toBe(target);
+    expect(renderMarkdown(section)).toBe(target);
   });
 
   it("an edit based on a version several updates behind the live doc still merges correctly", () => {

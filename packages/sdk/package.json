@@ -1,0 +1,20 @@
+{
+  "name": "@amethyst/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "files": ["dist"],
+  "type": "module",
+  "exports": { ".": "./dist/index.js" },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "generate": "openapi-typescript ../../openapi.v1.json -o src/generated/schema.d.ts",
+    "check:generated": "bun run generate && git diff --exit-code -- src/generated/schema.d.ts",
+    "build": "tsc -p tsconfig.json",
+    "prepack": "bun run check:generated && bun run typecheck && bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.type-tests.json"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

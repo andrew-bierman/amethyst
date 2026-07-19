@@ -17,21 +17,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
+import { ApplicationError } from "../application/errors.ts";
+import { AmethystApplication, apiKeyCaller } from "../application/operations.ts";
 import type { ChangeNotification } from "../durable-objects/section-do.ts";
 import type { Env } from "../types.ts";
-import {
-  getDiffSince as getDiffSinceSection,
-  subscribe as subscribeToSection,
-} from "./tools/change-awareness.ts";
-import {
-  claimSection,
-  getAwarenessState,
-  heartbeat,
-  readClaims,
-  releaseSection,
-} from "./tools/coordination.ts";
-import { addCollaborator, createDocument, getDocumentMetadata, listDocuments } from "./tools/documents.ts";
-import { createSection, deleteSection, listSections, readSection, updateSection } from "./tools/sections.ts";
 
 /** Per-session auth context threaded onto this DO via `ctx.props` (see the module comment). */
 interface AmethystMcpProps extends Record<string, unknown> {
@@ -41,6 +30,10 @@ interface AmethystMcpProps extends Record<string, unknown> {
 /** Bounded long-poll window for `subscribe` (see its registration below for why this shape was chosen). */
 const DEFAULT_SUBSCRIBE_WAIT_MS = 25_000;
 const MAX_SUBSCRIBE_WAIT_MS = 60_000;
+
+/** Exported so discovery-contract tests cannot drift from registration copy. */
+export const UPDATE_SECTION_DESCRIPTION =
+  "Merges Markdown against the baseVersion returned by read_section. Returns status=applied with the merged markdown/baseVersion, or status=conflict with code=overlapping_changes, recovery=re_read_and_retry, and the unchanged current markdown/baseVersion. On conflict, re-read/reconcile intent and retry. A baseVersion outside retained history fails with BaseVersionTooStaleError and also requires read_section before retrying.";
 
 function textResult(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
@@ -61,7 +54,10 @@ async function runTool<T>(fn: () => Promise<T>) {
   try {
     return textResult(await fn());
   } catch (err) {
-    const label = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    const label =
+      err instanceof ApplicationError
+        ? `${err.category}: ${err.message}`
+        : "internal: The operation could not be completed.";
     return errorResult(label);
   }
 }
@@ -78,6 +74,14 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
     return id;
   }
 
+  #application(): AmethystApplication {
+    return new AmethystApplication(this.env);
+  }
+
+  #caller() {
+    return apiKeyCaller(this.#callerAgentId());
+  }
+
   async init(): Promise<void> {
     // --- documents.ts (U7) ---------------------------------------------
 
@@ -85,10 +89,11 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "create_document",
       {
         description:
-          "Creates a new Amethyst document, registering the caller as its first collaborator. Returns the new docId and title.",
-        inputSchema: { title: z.string() },
+          "Creates a document idempotently. Reuse operationId when retrying an interrupted request.",
+        inputSchema: { title: z.string(), operationId: z.string() },
       },
-      async ({ title }) => runTool(() => createDocument(this.env, title, this.#callerAgentId())),
+      async ({ title, operationId }) =>
+        runTool(() => this.#application().createDocument({ title, operationId }, this.#caller())),
     );
 
     this.server.registerTool(
@@ -97,7 +102,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
         description: "Lists the documents the calling agent collaborates on (R15) -- docId and title only.",
         inputSchema: {},
       },
-      async () => runTool(() => listDocuments(this.env, this.#callerAgentId())),
+      async () => runTool(() => this.#application().listDocuments(this.#caller())),
     );
 
     this.server.registerTool(
@@ -107,7 +112,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
           "Returns a document's title, section count, and collaborator list. Never section content.",
         inputSchema: { docId: z.string() },
       },
-      async ({ docId }) => runTool(() => getDocumentMetadata(this.env, docId, this.#callerAgentId())),
+      async ({ docId }) => runTool(() => this.#application().getDocumentMetadata({ docId }, this.#caller())),
     );
 
     this.server.registerTool(
@@ -119,8 +124,34 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, agentId }) =>
         runTool(async () => {
-          await addCollaborator(this.env, docId, agentId, this.#callerAgentId());
+          await this.#application().addCollaborator({ docId, agentId }, this.#caller());
           return { docId, agentId, added: true };
+        }),
+    );
+
+    this.server.registerTool(
+      "remove_collaborator",
+      {
+        description: "Removes a collaborator. Owner authority is required and the last owner is protected.",
+        inputSchema: { docId: z.string(), agentId: z.string() },
+      },
+      async ({ docId, agentId }) =>
+        runTool(async () => {
+          await this.#application().removeCollaborator({ docId, agentId }, this.#caller());
+          return { docId, agentId, removed: true };
+        }),
+    );
+
+    this.server.registerTool(
+      "transfer_ownership",
+      {
+        description: "Explicitly transfers sole ownership to an existing collaborator.",
+        inputSchema: { docId: z.string(), newOwnerAgentId: z.string() },
+      },
+      async ({ docId, newOwnerAgentId }) =>
+        runTool(async () => {
+          await this.#application().transferOwnership({ docId, newOwnerAgentId }, this.#caller());
+          return { docId, newOwnerAgentId, transferred: true };
         }),
     );
 
@@ -132,7 +163,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
         description: "Lists a document's sections -- IDs and titles only, never content (R6).",
         inputSchema: { docId: z.string() },
       },
-      async ({ docId }) => runTool(() => listSections(this.env, docId, this.#callerAgentId())),
+      async ({ docId }) => runTool(() => this.#application().listSections({ docId }, this.#caller())),
     );
 
     this.server.registerTool(
@@ -143,7 +174,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
       async ({ docId, sectionId }) =>
-        runTool(() => readSection(this.env, docId, sectionId, this.#callerAgentId())),
+        runTool(() => this.#application().readSection({ docId, sectionId }, this.#caller())),
     );
 
     this.server.registerTool(
@@ -153,14 +184,13 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
         inputSchema: { docId: z.string(), title: z.string(), afterSectionId: z.string().optional() },
       },
       async ({ docId, title, afterSectionId }) =>
-        runTool(() => createSection(this.env, docId, title, afterSectionId, this.#callerAgentId())),
+        runTool(() => this.#application().createSection({ docId, title, afterSectionId }, this.#caller())),
     );
 
     this.server.registerTool(
       "update_section",
       {
-        description:
-          "Merges new markdown into a section, anchored to the baseVersion the caller last read (KTD3). Returns the merged {markdown, baseVersion} and converges without a server-side tie-break. If baseVersion predates the section's compaction retention window, the call fails with BaseVersionTooStaleError -- call read_section again and retry with the fresh baseVersion.",
+        description: UPDATE_SECTION_DESCRIPTION,
         inputSchema: {
           docId: z.string(),
           sectionId: z.string(),
@@ -170,7 +200,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, sectionId, markdown, baseVersion }) =>
         runTool(() =>
-          updateSection(this.env, docId, sectionId, markdown, baseVersion, this.#callerAgentId()),
+          this.#application().updateSection({ docId, sectionId, markdown, baseVersion }, this.#caller()),
         ),
     );
 
@@ -182,7 +212,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, sectionId }) =>
         runTool(async () => {
-          await deleteSection(this.env, docId, sectionId, this.#callerAgentId());
+          await this.#application().deleteSection({ docId, sectionId }, this.#caller());
           return { docId, sectionId, deleted: true };
         }),
     );
@@ -198,7 +228,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, sectionId }) =>
         runTool(async () => {
-          await claimSection(this.env, docId, sectionId, this.#callerAgentId());
+          await this.#application().claimSection({ docId, sectionId }, this.#caller());
           return { docId, sectionId, claimed: true };
         }),
     );
@@ -211,7 +241,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, sectionId }) =>
         runTool(async () => {
-          await releaseSection(this.env, docId, sectionId, this.#callerAgentId());
+          await this.#application().releaseSection({ docId, sectionId }, this.#caller());
           return { docId, sectionId, released: true };
         }),
     );
@@ -222,7 +252,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
         description: "Current claim state across every claimed section in the document (R8).",
         inputSchema: { docId: z.string() },
       },
-      async ({ docId }) => runTool(() => readClaims(this.env, docId, this.#callerAgentId())),
+      async ({ docId }) => runTool(() => this.#application().readClaims({ docId }, this.#caller())),
     );
 
     this.server.registerTool(
@@ -232,7 +262,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
           "Document-wide presence: who's connected and which section each agent is currently on (R9).",
         inputSchema: { docId: z.string() },
       },
-      async ({ docId }) => runTool(() => getAwarenessState(this.env, docId, this.#callerAgentId())),
+      async ({ docId }) => runTool(() => this.#application().getAwarenessState({ docId }, this.#caller())),
     );
 
     this.server.registerTool(
@@ -243,7 +273,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId }) =>
         runTool(async () => {
-          await heartbeat(this.env, docId, this.#callerAgentId());
+          await this.#application().heartbeat({ docId }, this.#caller());
           return { docId, ok: true };
         }),
     );
@@ -259,12 +289,9 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, sectionId, baseVersion }) =>
         runTool(async () => {
-          const diff = await getDiffSinceSection(
-            this.env,
-            docId,
-            sectionId,
-            baseVersion,
-            this.#callerAgentId(),
+          const diff = await this.#application().getDiffSince(
+            { docId, sectionId, baseVersion },
+            this.#caller(),
           );
           return { diff };
         }),
@@ -288,7 +315,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       },
       async ({ docId, sectionId, waitMs }, extra) =>
         runTool(async () => {
-          const stream = await subscribeToSection(this.env, docId, sectionId, this.#callerAgentId());
+          const stream = await this.#application().subscribe({ docId, sectionId }, this.#caller());
           const iterator = stream[Symbol.asyncIterator]();
           const notifications: ChangeNotification[] = [];
           const deadline = Date.now() + (waitMs ?? DEFAULT_SUBSCRIBE_WAIT_MS);
@@ -301,7 +328,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
                 timer = setTimeout(() => resolve({ value: undefined, done: true }), remaining);
               });
               const result = await Promise.race([iterator.next(), timeout]);
-              clearTimeout(timer);
+              if (timer !== undefined) clearTimeout(timer);
               if (result.done) break;
 
               notifications.push(result.value);

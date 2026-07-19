@@ -22,12 +22,11 @@ export interface Env {
   REGISTRY_DO: DurableObjectNamespace<RegistryDurableObject>;
   /** One Durable Object instance per MCP client session (Cloudflare Agents SDK `McpAgent`, U7). */
   MCP_OBJECT: DurableObjectNamespace<AmethystMcpServer>;
-  /**
-   * Shared secret gating the out-of-band `/admin/agents/:agentId/api-key`
-   * minting route in `src/index.ts` (KTD9: keys are generated out-of-band,
-   * never through an MCP tool). Set via `wrangler secret put ADMIN_SECRET`
-   * in any real deployment; wrangler.jsonc's `vars` value is a local-dev-only
-   * placeholder.
-   */
+  /** Required secret for the environment-scoped operator HTTP plane. */
   ADMIN_SECRET: string;
+  AMETHYST_ENV: "local" | "staging" | "production";
+  REALTIME_ENABLED: "true" | "false";
+  MAX_REQUEST_BYTES: string;
+  MAX_SECTION_BYTES: string;
+  MAX_DOCUMENT_SECTIONS: string;
 }

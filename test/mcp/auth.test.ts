@@ -1,7 +1,7 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import worker from "../../src/index.ts";
+import worker, { validateConfiguration } from "../../src/index.ts";
 import { authenticateRequest } from "../../src/mcp/auth.ts";
 
 let counter = 0;
@@ -10,6 +10,24 @@ let counter = 0;
 function freshAgentId(): string {
   counter += 1;
   return `auth-test-agent-${counter}`;
+}
+
+async function mint(agentId: string): Promise<string> {
+  const result = await env.REGISTRY_DO.getByName("global").mintApiKey(agentId, "test-operator", "test setup");
+  if (!result.ok || !result.apiKey) throw new Error("credential mint failed");
+  return result.apiKey;
+}
+
+function operatorRequest(url: string, method: string, reason = "test operation"): Request {
+  return new Request(url, {
+    method,
+    headers: {
+      "x-amethyst-admin-secret": env.ADMIN_SECRET,
+      "x-amethyst-operator-id": "test-operator",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ reason }),
+  });
 }
 
 describe("authenticateRequest (U7 auth layer, KTD9)", () => {
@@ -42,7 +60,7 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
 
   it("rejects a request presenting an invalid key for a known agent", async () => {
     const agentId = freshAgentId();
-    await env.REGISTRY_DO.getByName("global").mintApiKey(agentId);
+    await mint(agentId);
 
     const outcome = await authenticateRequest(
       new Request("https://worker.example/mcp", {
@@ -65,7 +83,7 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
 
   it("accepts a request presenting the correct key, resolving to the given agent id", async () => {
     const agentId = freshAgentId();
-    const rawKey = await env.REGISTRY_DO.getByName("global").mintApiKey(agentId);
+    const rawKey = await mint(agentId);
 
     const outcome = await authenticateRequest(
       new Request("https://worker.example/mcp", {
@@ -100,7 +118,7 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
 
   it("rejects a request with an invalid API key with 401, before touching any content DO", async () => {
     const agentId = freshAgentId();
-    await env.REGISTRY_DO.getByName("global").mintApiKey(agentId);
+    await mint(agentId);
 
     const coordinatorSpy = vi.spyOn(env.DOCUMENT_COORDINATOR_DO, "getByName");
     const sectionSpy = vi.spyOn(env.SECTION_DO, "getByName");
@@ -128,7 +146,7 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
     await waitOnExecutionContext(ctx);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok" });
+    expect(await response.json()).toEqual({ status: "ok", environment: "local" });
   });
 
   describe("out-of-band API-key minting (/admin)", () => {
@@ -147,16 +165,13 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
       const agentId = freshAgentId();
       const ctx = createExecutionContext();
       const response = await worker.fetch(
-        new Request(`https://worker.example/admin/agents/${agentId}/api-key`, {
-          method: "POST",
-          headers: { "x-amethyst-admin-secret": env.ADMIN_SECRET },
-        }),
+        operatorRequest(`https://worker.example/admin/agents/${agentId}/api-key`, "POST"),
         env,
         ctx,
       );
       await waitOnExecutionContext(ctx);
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(201);
       const body = (await response.json()) as { agentId: string; apiKey: string };
       expect(body.agentId).toBe(agentId);
 
@@ -167,6 +182,219 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
         env,
       );
       expect(outcome).toEqual({ ok: true, callerAgentId: agentId });
+    });
+
+    it("does not replace a live credential unless rotation is explicit", async () => {
+      const agentId = freshAgentId();
+      const first = await worker.fetch(
+        operatorRequest(`https://worker.example/admin/agents/${agentId}/api-key`, "POST"),
+        env,
+        createExecutionContext(),
+      );
+      const firstBody = (await first.json()) as { apiKey: string };
+
+      const duplicate = await worker.fetch(
+        operatorRequest(`https://worker.example/admin/agents/${agentId}/api-key`, "POST"),
+        env,
+        createExecutionContext(),
+      );
+      expect(duplicate.status).toBe(409);
+      expect(
+        await authenticateRequest(
+          new Request("https://worker.example/mcp", {
+            headers: { "x-amethyst-agent-id": agentId, authorization: `Bearer ${firstBody.apiKey}` },
+          }),
+          env,
+        ),
+      ).toMatchObject({ ok: true });
+
+      const rotated = await worker.fetch(
+        operatorRequest(
+          `https://worker.example/admin/agents/${agentId}/api-key`,
+          "PUT",
+          "compromise response",
+        ),
+        env,
+        createExecutionContext(),
+      );
+      expect(rotated.status).toBe(200);
+      const rotatedBody = (await rotated.json()) as { apiKey: string };
+      expect(
+        await authenticateRequest(
+          new Request("https://worker.example/mcp", {
+            headers: { "x-amethyst-agent-id": agentId, authorization: `Bearer ${firstBody.apiKey}` },
+          }),
+          env,
+        ),
+      ).toMatchObject({ ok: false });
+      expect(
+        await authenticateRequest(
+          new Request("https://worker.example/mcp", {
+            headers: { "x-amethyst-agent-id": agentId, authorization: `Bearer ${rotatedBody.apiKey}` },
+          }),
+          env,
+        ),
+      ).toMatchObject({ ok: true });
+    });
+
+    it("requires an operator identity and reason", async () => {
+      const noActor = new Request("https://worker.example/admin/agents/agent-a/api-key", {
+        method: "POST",
+        headers: { "x-amethyst-admin-secret": env.ADMIN_SECRET },
+        body: JSON.stringify({ reason: "onboarding" }),
+      });
+      expect((await worker.fetch(noActor, env, createExecutionContext())).status).toBe(400);
+      expect(
+        (
+          await worker.fetch(
+            operatorRequest("https://worker.example/admin/agents/agent-a/api-key", "POST", ""),
+            env,
+            createExecutionContext(),
+          )
+        ).status,
+      ).toBe(400);
+    });
+
+    it("reports missing operator configuration safely", async () => {
+      expect(validateConfiguration({ ...env, ADMIN_SECRET: "" })).toContainEqual({
+        field: "ADMIN_SECRET",
+        message: "Required operator secret is not configured.",
+      });
+      const response = await worker.fetch(
+        operatorRequest("https://worker.example/admin/agents/agent-a/api-key", "POST"),
+        { ...env, ADMIN_SECRET: "" },
+        createExecutionContext(),
+      );
+      expect(response.status).toBe(503);
+      expect(JSON.stringify(await response.json())).not.toContain(env.ADMIN_SECRET);
+
+      const health = await worker.fetch(
+        new Request("https://worker.example/"),
+        { ...env, ADMIN_SECRET: "" },
+        createExecutionContext(),
+      );
+      expect(health.status).toBe(503);
+      expect(await health.json()).toMatchObject({
+        status: "configuration_error",
+        problems: [{ field: "ADMIN_SECRET" }],
+      });
+
+      const registrySpy = vi.spyOn(env.REGISTRY_DO, "getByName");
+      try {
+        const mcp = await worker.fetch(
+          new Request("https://worker.example/mcp", { method: "POST" }),
+          { ...env, ADMIN_SECRET: "" },
+          createExecutionContext(),
+        );
+        expect(mcp.status).toBe(503);
+        expect(await mcp.json()).toMatchObject({ error: { code: "configuration_error" } });
+        expect(registrySpy).not.toHaveBeenCalled();
+      } finally {
+        registrySpy.mockRestore();
+      }
+    });
+
+    it("rejects oversized requests before registry mutation", async () => {
+      const registrySpy = vi.spyOn(env.REGISTRY_DO, "getByName");
+      try {
+        const request = operatorRequest("https://worker.example/admin/agents/agent-a/api-key", "POST");
+        request.headers.set("content-length", String(Number(env.MAX_REQUEST_BYTES) + 1));
+        const response = await worker.fetch(request, env, createExecutionContext());
+        expect(response.status).toBe(413);
+        expect(registrySpy).not.toHaveBeenCalled();
+      } finally {
+        registrySpy.mockRestore();
+      }
+    });
+
+    it.each([
+      ["absent", undefined],
+      ["understated", "1"],
+    ])("measures actual body bytes when Content-Length is %s", async (_label, contentLength) => {
+      const registrySpy = vi.spyOn(env.REGISTRY_DO, "getByName");
+      try {
+        const request = operatorRequest(
+          "https://worker.example/admin/agents/agent-a/api-key",
+          "POST",
+          "this reason is larger than the configured request budget",
+        );
+        if (contentLength === undefined) request.headers.delete("content-length");
+        else request.headers.set("content-length", contentLength);
+
+        const response = await worker.fetch(
+          request,
+          { ...env, MAX_REQUEST_BYTES: "32" },
+          createExecutionContext(),
+        );
+        expect(response.status).toBe(413);
+        expect(await response.json()).toMatchObject({ error: { code: "request_too_large" } });
+        expect(registrySpy).not.toHaveBeenCalled();
+      } finally {
+        registrySpy.mockRestore();
+      }
+    });
+
+    it("fails closed on invalid budget configuration before MCP authentication", async () => {
+      const registrySpy = vi.spyOn(env.REGISTRY_DO, "getByName");
+      try {
+        const response = await worker.fetch(
+          new Request("https://worker.example/mcp", { method: "POST" }),
+          { ...env, MAX_REQUEST_BYTES: "not-a-number" },
+          createExecutionContext(),
+        );
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({ error: { code: "configuration_error" } });
+        expect(registrySpy).not.toHaveBeenCalled();
+      } finally {
+        registrySpy.mockRestore();
+      }
+    });
+
+    it("fails closed when AMETHYST_ENV is not an exact supported value", async () => {
+      const response = await worker.fetch(
+        new Request("https://worker.example/mcp", { method: "POST" }),
+        { ...env, AMETHYST_ENV: "prod" as "production" },
+        createExecutionContext(),
+      );
+      expect(response.status).toBe(503);
+      expect(validateConfiguration({ ...env, AMETHYST_ENV: "prod" as "production" })).toContainEqual({
+        field: "AMETHYST_ENV",
+        message: 'Must be exactly one of "local", "staging", or "production".',
+      });
+    });
+
+    it.each(["GET", "POST", "PUT", "DELETE", "PATCH"])(
+      "returns a stable 400 for malformed percent encoding on %s",
+      async (method) => {
+        const response = await worker.fetch(
+          new Request("https://worker.example/admin/agents/%ZZ/api-key", { method }),
+          env,
+          createExecutionContext(),
+        );
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: { code: "malformed_path_encoding" } });
+      },
+    );
+
+    it("validates audit pagination before registry access", async () => {
+      const registrySpy = vi.spyOn(env.REGISTRY_DO, "getByName");
+      try {
+        const response = await worker.fetch(
+          new Request("https://worker.example/admin/audit/credentials?limit=101", {
+            headers: {
+              "x-amethyst-admin-secret": env.ADMIN_SECRET,
+              "x-amethyst-operator-id": "test-operator",
+            },
+          }),
+          env,
+          createExecutionContext(),
+        );
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: { code: "invalid_pagination" } });
+        expect(registrySpy).not.toHaveBeenCalled();
+      } finally {
+        registrySpy.mockRestore();
+      }
     });
   });
 });

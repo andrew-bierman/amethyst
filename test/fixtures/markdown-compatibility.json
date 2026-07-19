@@ -1,0 +1,42 @@
+[
+  {
+    "name": "commonmark structure and inline marks",
+    "classification": "canonicalized",
+    "markdown": "# Heading\n\n> A **strong** and *emphasized* quote.\n\n1. First\n2. Second\n\n---\n\n[Link](https://example.com \"title\") and `code`."
+  },
+  {
+    "name": "gfm task list and strikethrough",
+    "classification": "canonicalized",
+    "markdown": "- [ ] Open\n- [x] Done with ~~old text~~"
+  },
+  {
+    "name": "gfm table",
+    "classification": "canonicalized",
+    "markdown": "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |"
+  },
+  {
+    "name": "fenced code",
+    "classification": "canonicalized",
+    "markdown": "```ts\nconst value = `<unsafe-looking>`;\n```"
+  },
+  {
+    "name": "image",
+    "classification": "canonicalized",
+    "markdown": "![alt text](https://example.com/private.png \"title\")"
+  },
+  {
+    "name": "yaml frontmatter",
+    "classification": "opaque-preserved",
+    "markdown": "---\ntitle: Planning document\ntags: [architecture, beta]\n---\n\nBody."
+  },
+  {
+    "name": "raw html",
+    "classification": "opaque-preserved",
+    "markdown": "Before.\n\n<div class=\"widget\" data-id=\"7\">\n  <span>raw</span>\n</div>\n\nAfter."
+  },
+  {
+    "name": "custom container",
+    "classification": "opaque-preserved",
+    "markdown": ":::warning\nCustom extension payload.\n:::"
+  }
+]

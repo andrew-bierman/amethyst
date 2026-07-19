@@ -8,6 +8,7 @@ import {
   diffSince as diffSinceSection,
   encodeSectionDoc,
   getBaseVersion,
+  MarkdownConflictError,
   renderMarkdown,
   type SectionDoc,
 } from "../crdt/section-doc.ts";
@@ -43,6 +44,24 @@ const RETENTION_FLOOR_KEY = "retention-floor";
  * comment).
  */
 const PENDING_CHECKPOINT_KEY = "pending-compaction-checkpoint";
+export const CONTENT_OUTBOX_KEY = "content-event-outbox";
+export const CONTENT_SEQUENCE_KEY = "content-event-sequence";
+const CONTENT_DEAD_LETTER_KEY = "content-event-dead-letters";
+const COMPACTION_DUE_KEY = "compaction-due-at";
+const CONTENT_OUTBOX_LIMIT = 256;
+const CONTENT_MAX_ATTEMPTS = 8;
+const CONTENT_RETENTION_MS = 60 * 60 * 1000;
+
+interface PendingContentEvent {
+  sequence: number;
+  docId: string;
+  sectionId: string;
+  actorId: string;
+  baseVersion: string;
+  createdAt?: number;
+  attempts?: number;
+  nextAttemptAt?: number;
+}
 
 /**
  * Compaction cadence AND the guaranteed minimum retention window for any
@@ -72,7 +91,7 @@ const PENDING_CHECKPOINT_KEY = "pending-compaction-checkpoint";
  * "days to weeks" of unbounded growth R13 flags), independent of how long
  * the document has existed.
  */
-const RETENTION_WINDOW_MS = 30 * 60 * 1000;
+export const RETENTION_WINDOW_MS = 30 * 60 * 1000;
 
 /**
  * Thrown by `updateMarkdown`/`diffSince` when the caller's `baseVersion`
@@ -99,6 +118,16 @@ export class BaseVersionTooStaleError extends Error {
   }
 }
 
+/** Stable, non-mutating rejection for Markdown beyond the configured UTF-8 budget. */
+export class SectionSizeLimitError extends Error {
+  readonly code = "section_size_limit_exceeded";
+
+  constructor(limit: number) {
+    super(`Section Markdown cannot exceed ${limit} UTF-8 bytes.`);
+    this.name = "SectionSizeLimitError";
+  }
+}
+
 /**
  * Encode a `BaseVersion` (an opaque `Uint8Array` token per KTD3) as a
  * transport-friendly base64 string. This is the only place outside crdt/
@@ -119,6 +148,16 @@ export interface SectionSnapshot {
   /** Opaque cursor token (base64) -- echo back verbatim on the next write. */
   baseVersion: string;
 }
+
+/** A successful update or an explicit, non-mutating conflict recovery result. */
+export type SectionUpdateResult =
+  | (SectionSnapshot & { status: "applied" })
+  | (SectionSnapshot & {
+      status: "conflict";
+      code: "overlapping_changes";
+      recovery: "re_read_and_retry";
+      message: string;
+    });
 
 /**
  * One change-awareness broadcast message (U6/R10/R11), sent to every
@@ -187,6 +226,9 @@ export class SectionDurableObject extends DurableObject<Env> {
   #section: SectionDoc | undefined;
   /** The section's current compaction retention floor (KTD6/U8); `undefined` until the first compaction ever runs. */
   #retentionFloor: BaseVersion | undefined;
+  #contentOutbox: PendingContentEvent[] = [];
+  #contentSequence = 0;
+  #compactionDueAt = Date.now() + RETENTION_WINDOW_MS;
   #ready: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -198,12 +240,19 @@ export class SectionDurableObject extends DurableObject<Env> {
       // Independent keys, no data dependency between them -- read together
       // rather than sequentially, since this blocks every RPC method on a
       // cold start/hibernation wake.
-      const [stored, retentionFloor] = await Promise.all([
+      const [stored, retentionFloor, contentOutbox, contentSequence, compactionDueAt] = await Promise.all([
         ctx.storage.get<Uint8Array>(STORAGE_KEY),
         ctx.storage.get<BaseVersion>(RETENTION_FLOOR_KEY),
+        ctx.storage.get<PendingContentEvent[]>(CONTENT_OUTBOX_KEY),
+        ctx.storage.get<number>(CONTENT_SEQUENCE_KEY),
+        ctx.storage.get<number>(COMPACTION_DUE_KEY),
       ]);
       this.#section = stored ? decodeSectionDoc(stored) : createSectionDoc("");
       this.#retentionFloor = retentionFloor;
+      this.#contentOutbox = contentOutbox ?? [];
+      this.#contentSequence = contentSequence ?? 0;
+      this.#compactionDueAt = compactionDueAt ?? Date.now() + RETENTION_WINDOW_MS;
+      if (compactionDueAt === undefined) await ctx.storage.put(COMPACTION_DUE_KEY, this.#compactionDueAt);
       await this.#ensureCompactionAlarmScheduled();
     });
   }
@@ -265,8 +314,23 @@ export class SectionDurableObject extends DurableObject<Env> {
    * (U6/R10) to any open WebSocket subscribers, and returns the new
    * snapshot.
    */
-  async updateMarkdown(newMarkdown: string, baseVersion: string): Promise<SectionSnapshot> {
+  async updateMarkdown(
+    newMarkdown: string,
+    baseVersion: string,
+    publication?: { docId: string; sectionId: string; actorId: string },
+  ): Promise<SectionUpdateResult> {
+    const sectionLimit = Number(this.env.MAX_SECTION_BYTES);
+    if (new TextEncoder().encode(newMarkdown).byteLength > sectionLimit) {
+      throw new SectionSizeLimitError(sectionLimit);
+    }
     const section = await this.#getSection();
+    // Reject before applyMarkdown mutates the in-memory Y.Doc. Otherwise a
+    // full publication queue could expose an edit that was never persisted
+    // and then accidentally commit it with a later write. Hydration must
+    // complete first so a cold instance sees the durable queue length.
+    if (publication && this.#contentOutbox.length >= CONTENT_OUTBOX_LIMIT) {
+      throw new Error("Content publication queue is temporarily full.");
+    }
     const decodedBaseVersion = decodeBaseVersion(baseVersion);
     this.#assertBaseVersionFresh(decodedBaseVersion);
 
@@ -278,15 +342,98 @@ export class SectionDurableObject extends DurableObject<Env> {
     // `applyMarkdown` already renders the merged doc and captures its new
     // version as part of computing the merge -- reused directly below
     // instead of re-deriving both from `section` a second time.
-    const result = applyMarkdown(section, decodedBaseVersion, newMarkdown);
-    await this.#persist(section);
-
+    let result: ReturnType<typeof applyMarkdown>;
+    try {
+      result = applyMarkdown(section, decodedBaseVersion, newMarkdown);
+    } catch (error) {
+      if (error instanceof MarkdownConflictError) {
+        return {
+          status: "conflict",
+          markdown: error.currentMarkdown,
+          baseVersion: encodeBaseVersion(error.currentBaseVersion),
+          code: error.code,
+          recovery: error.recovery,
+          message: error.message,
+        };
+      }
+      throw error;
+    }
     const snapshot: SectionSnapshot = {
       markdown: result.markdown,
       baseVersion: encodeBaseVersion(result.baseVersion),
     };
+    if (publication) {
+      this.#contentSequence += 1;
+      const now = Date.now();
+      this.#contentOutbox.push({
+        ...publication,
+        sequence: this.#contentSequence,
+        baseVersion: snapshot.baseVersion,
+        createdAt: now,
+        attempts: 0,
+        nextAttemptAt: now,
+      });
+      await this.ctx.storage.put({
+        [STORAGE_KEY]: encodeSectionDoc(section),
+        [CONTENT_OUTBOX_KEY]: this.#contentOutbox,
+        [CONTENT_SEQUENCE_KEY]: this.#contentSequence,
+      });
+      await this.#drainContentOutbox();
+    } else {
+      await this.#persist(section);
+    }
     this.#broadcastChange(section, previousVersion, snapshot);
-    return snapshot;
+    return { status: "applied", ...snapshot };
+  }
+
+  async #drainContentOutbox(): Promise<void> {
+    while (this.#contentOutbox.length > 0) {
+      const event = this.#contentOutbox[0]!;
+      const now = Date.now();
+      if ((event.nextAttemptAt ?? 0) > now) return;
+      try {
+        await this.env.DOCUMENT_COORDINATOR_DO.getByName(event.docId).publishSectionContentEvent(event);
+      } catch (error) {
+        event.attempts = (event.attempts ?? 0) + 1;
+        const terminal = error instanceof Error && error.message.includes("wrong document");
+        if (
+          terminal ||
+          event.attempts >= CONTENT_MAX_ATTEMPTS ||
+          now - (event.createdAt ?? now) >= CONTENT_RETENTION_MS
+        ) {
+          if (terminal) {
+            this.#contentOutbox.shift();
+            await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+            continue;
+          }
+          try {
+            await this.env.DOCUMENT_COORDINATOR_DO.getByName(event.docId).discardSectionContentEvent(event);
+            const dead =
+              (await this.ctx.storage.get<Array<Record<string, unknown>>>(CONTENT_DEAD_LETTER_KEY)) ?? [];
+            dead.push({
+              sequence: event.sequence,
+              docId: event.docId,
+              sectionId: event.sectionId,
+              actorId: event.actorId,
+              attempts: event.attempts,
+              deadLetteredAt: now,
+            });
+            await this.ctx.storage.put(CONTENT_DEAD_LETTER_KEY, dead.slice(-100));
+            this.#contentOutbox.shift();
+            await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+            continue;
+          } catch {
+            // Retry until the coordinator durably acknowledges the discard.
+          }
+        }
+        event.nextAttemptAt = now + Math.min(60_000, 1_000 * 2 ** (event.attempts - 1));
+        await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+        await this.ctx.storage.setAlarm(event.nextAttemptAt);
+        return;
+      }
+      this.#contentOutbox.shift();
+      await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+    }
   }
 
   /** Markdown-level unified diff of what changed since `baseVersion` (KTD5). */
@@ -366,8 +513,14 @@ export class SectionDurableObject extends DurableObject<Env> {
    * replaces `#section`/persisted storage without any additional locking.
    */
   override async alarm(): Promise<void> {
-    const section = await this.#getSection();
+    await this.#drainContentOutbox();
     const now = Date.now();
+    if (now < this.#compactionDueAt) {
+      const retryAt = this.#contentOutbox[0]?.nextAttemptAt ?? this.#compactionDueAt;
+      await this.ctx.storage.setAlarm(Math.min(retryAt, this.#compactionDueAt));
+      return;
+    }
+    const section = await this.#getSection();
 
     const pending = await this.ctx.storage.get<BaseVersion>(PENDING_CHECKPOINT_KEY);
     if (pending !== undefined) {
@@ -391,6 +544,9 @@ export class SectionDurableObject extends DurableObject<Env> {
     // always reschedules itself -- compaction needs to keep running for as
     // long as the section exists, not just while some transient condition
     // (a connected agent) holds.
-    await this.ctx.storage.setAlarm(now + RETENTION_WINDOW_MS);
+    this.#compactionDueAt = now + RETENTION_WINDOW_MS;
+    await this.ctx.storage.put(COMPACTION_DUE_KEY, this.#compactionDueAt);
+    const retryAt = this.#contentOutbox[0]?.nextAttemptAt ?? this.#compactionDueAt;
+    await this.ctx.storage.setAlarm(Math.min(this.#compactionDueAt, retryAt));
   }
 }

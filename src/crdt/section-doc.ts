@@ -184,23 +184,90 @@ function reconstructAtVersion(section: SectionDoc, baseVersion: BaseVersion): No
  * what other agents' writes already did since base; its `Mapping` is used
  * to rebase each of the agent's steps (via `Step.map`, the standard
  * ProseMirror technique also used by `prosemirror-collab`) into the live
- * document's coordinate space before applying them. A step that maps onto
- * a region genuinely overlapping a concurrent edit may fail to apply and is
- * simply skipped -- an acceptable, documented edge case (KTD3) for directly
- * conflicting edits; disjoint edits (the common case) always survive.
+ * document's coordinate space before applying them. Directly overlapping
+ * ranges, an unmappable step, or a failed application produce an explicit
+ * `MarkdownConflictError`; no part of an agent's intent is silently skipped.
+ * Disjoint edits survive, and identical intent is already satisfied.
  */
-function rebaseOntoLive(baseDoc: Node, liveDoc: Node, agentTransform: Transform): Node {
+interface ChangedRange {
+  from: number;
+  to: number;
+}
+
+function changedRanges(transform: Transform): ChangedRange[] {
+  const ranges: ChangedRange[] = [];
+  for (const step of transform.steps) {
+    step.getMap().forEach((oldStart, oldEnd) => {
+      ranges.push({ from: oldStart, to: oldEnd });
+    });
+  }
+  return ranges;
+}
+
+function rangesOverlap(left: ChangedRange, right: ChangedRange): boolean {
+  const leftIsInsertion = left.from === left.to;
+  const rightIsInsertion = right.from === right.to;
+
+  if (leftIsInsertion && rightIsInsertion) return left.from === right.from;
+  if (leftIsInsertion) return left.from > right.from && left.from < right.to;
+  if (rightIsInsertion) return right.from > left.from && right.from < left.to;
+  return Math.max(left.from, right.from) < Math.min(left.to, right.to);
+}
+
+/**
+ * An agent's base-relative intent could not be safely mapped over changes
+ * that landed after it read the section. The live document is left exactly
+ * unchanged; callers recover by re-reading and deliberately re-applying the
+ * intent against the returned current version.
+ */
+export class MarkdownConflictError extends Error {
+  readonly code = "overlapping_changes" as const;
+  readonly recovery = "re_read_and_retry" as const;
+  readonly currentMarkdown: string;
+  readonly currentBaseVersion: BaseVersion;
+
+  constructor(currentMarkdown: string, currentBaseVersion: BaseVersion) {
+    super(
+      "This edit overlaps changes made since its baseVersion and cannot be merged without guessing. " +
+        "Re-read the section and retry against the current baseVersion.",
+    );
+    this.name = "MarkdownConflictError";
+    this.currentMarkdown = currentMarkdown;
+    this.currentBaseVersion = currentBaseVersion;
+  }
+}
+
+function rebaseOntoLive(
+  section: SectionDoc,
+  baseDoc: Node,
+  liveDoc: Node,
+  targetDoc: Node,
+  agentTransform: Transform,
+): Node {
   if (baseDoc.eq(liveDoc)) return agentTransform.doc;
+  // Another writer already produced the exact requested semantic document.
+  // Treat this as satisfied intent rather than manufacturing a conflict.
+  if (targetDoc.eq(liveDoc)) return liveDoc;
 
   const concurrentTransform = recreateTransform(baseDoc, liveDoc);
+  const agentRanges = changedRanges(agentTransform);
+  const concurrentRanges = changedRanges(concurrentTransform);
+  if (agentRanges.some((agent) => concurrentRanges.some((concurrent) => rangesOverlap(agent, concurrent)))) {
+    throw new MarkdownConflictError(renderMarkdownDoc(liveDoc), getBaseVersion(section));
+  }
   const mapping = concurrentTransform.mapping.slice();
 
   const tr = new Transform(liveDoc);
   for (const step of agentTransform.steps) {
     const mapped = step.map(mapping);
-    if (!mapped) continue;
+    if (!mapped) {
+      throw new MarkdownConflictError(renderMarkdownDoc(liveDoc), getBaseVersion(section));
+    }
     const result = tr.maybeStep(mapped);
-    if (result.doc) mapping.appendMap(mapped.getMap());
+    if (result.failed || !result.doc) {
+      throw new MarkdownConflictError(renderMarkdownDoc(liveDoc), getBaseVersion(section));
+    }
+    mapping.appendMap(mapped.getMap());
   }
   return tr.doc;
 }
@@ -237,7 +304,7 @@ export function applyMarkdown(
   const targetDoc = parseMarkdown(newMarkdown);
 
   const agentTransform = recreateTransform(baseDoc, targetDoc);
-  const finalDoc = rebaseOntoLive(baseDoc, liveDoc, agentTransform);
+  const finalDoc = rebaseOntoLive(section, baseDoc, liveDoc, targetDoc, agentTransform);
   const markdown = renderMarkdownDoc(finalDoc);
 
   updateYFragment(section.ydoc, section.fragment, finalDoc, meta);

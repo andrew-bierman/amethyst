@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { UPDATE_SECTION_DESCRIPTION } from "../../src/mcp/server.ts";
 import { createDocument } from "../../src/mcp/tools/documents.ts";
 import {
   createSection,
@@ -12,6 +13,13 @@ import { DocumentNotFoundError } from "../../src/mcp/tools/shared.ts";
 import { expectRejection } from "../support/expect-rejection.ts";
 
 describe("sections.ts MCP tool handlers (U7)", () => {
+  it("discovery contract explains applied, conflict, and stale recovery", () => {
+    expect(UPDATE_SECTION_DESCRIPTION).toContain("status=applied");
+    expect(UPDATE_SECTION_DESCRIPTION).toContain("status=conflict");
+    expect(UPDATE_SECTION_DESCRIPTION).toContain("overlapping_changes");
+    expect(UPDATE_SECTION_DESCRIPTION).toContain("re_read_and_retry");
+    expect(UPDATE_SECTION_DESCRIPTION).toContain("BaseVersionTooStaleError");
+  });
   it("full lifecycle: create section, read, update (anchored to the read's baseVersion), delete", async () => {
     const doc = await createDocument(env, "Doc", "agent-a");
 
@@ -102,6 +110,43 @@ describe("sections.ts MCP tool handlers (U7)", () => {
 
     expect(afterB.markdown).toContain("edited by A");
     expect(afterB.markdown).toContain("edited by B");
+  });
+
+  it("returns actionable conflict recovery through the MCP handler without changing live content", async () => {
+    const doc = await createDocument(env, "Conflict Doc", "agent-a");
+    const section = await createSection(env, doc.docId, "Estimate", undefined, "agent-a");
+    const empty = await readSection(env, doc.docId, section.sectionId, "agent-a");
+    const seeded = await updateSection(
+      env,
+      doc.docId,
+      section.sectionId,
+      "The estimate is three days.",
+      empty.baseVersion,
+      "agent-a",
+    );
+    const first = await updateSection(
+      env,
+      doc.docId,
+      section.sectionId,
+      "The estimate is five days.",
+      seeded.baseVersion,
+      "agent-a",
+    );
+    const conflict = await updateSection(
+      env,
+      doc.docId,
+      section.sectionId,
+      "The estimate is eight days.",
+      seeded.baseVersion,
+      "agent-a",
+    );
+
+    expect(conflict.status).toBe("conflict");
+    if (conflict.status !== "conflict") throw new Error("expected conflict recovery result");
+    expect(conflict.code).toBe("overlapping_changes");
+    expect(conflict.recovery).toBe("re_read_and_retry");
+    expect(conflict.markdown).toBe(first.markdown);
+    expect((await readSection(env, doc.docId, section.sectionId, "agent-a")).markdown).toBe(first.markdown);
   });
 
   it("calling a tool with an unknown docId returns a clear DocumentNotFoundError, not a crash", async () => {

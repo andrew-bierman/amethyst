@@ -9,7 +9,7 @@
  */
 
 import type { SectionIndexEntry, SectionListEntry } from "../../durable-objects/document-coordinator-do.ts";
-import type { SectionSnapshot } from "../../durable-objects/section-do.ts";
+import type { SectionSnapshot, SectionUpdateResult } from "../../durable-objects/section-do.ts";
 import type { Env } from "../../types.ts";
 import { assertKnownDocument } from "./shared.ts";
 
@@ -53,7 +53,7 @@ export async function updateSection(
   markdown: string,
   baseVersion: string,
   callerAgentId: string,
-): Promise<SectionSnapshot> {
+): Promise<SectionUpdateResult> {
   await assertKnownDocument(env, docId);
   return env.DOCUMENT_COORDINATOR_DO.getByName(docId).updateSectionContent(
     sectionId,

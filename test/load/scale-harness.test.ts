@@ -24,9 +24,9 @@
 
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseMarkdown } from "../../src/crdt/markdown-schema.ts";
-import { STORAGE_KEY } from "../../src/durable-objects/section-do.ts";
+import { RETENTION_WINDOW_MS, STORAGE_KEY } from "../../src/durable-objects/section-do.ts";
 
 let sectionCounter = 0;
 let docCounter = 0;
@@ -104,12 +104,16 @@ describe("scale harness: compaction (KTD6/U8)", () => {
       return stored.length;
     });
 
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
     // Tick 1: no pending checkpoint yet (first-ever alarm), so this just
     // captures the initial checkpoint -- nothing is compacted away yet.
     expect(await runDurableObjectAlarm(stub)).toBe(true);
+    vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
     // Tick 2: promotes that checkpoint and physically compacts everything
     // before it (see `alarm()`'s doc comment in section-do.ts).
     expect(await runDurableObjectAlarm(stub)).toBe(true);
+    vi.useRealTimers();
 
     const sizeAfterCompaction = await runInDurableObject(stub, async (_instance, state) => {
       const stored = (await state.storage.get<Uint8Array>(STORAGE_KEY))!;
@@ -141,11 +145,15 @@ describe("scale harness: compaction (KTD6/U8)", () => {
 
     await stub.updateMarkdown("First revision.", v0.baseVersion);
 
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
     // Two compaction ticks: the first captures a checkpoint AFTER v0 (since
     // the write above already landed), the second promotes it, making
     // `staleBase` (captured before that write) fall below the new floor.
     await runDurableObjectAlarm(stub);
+    vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
     await runDurableObjectAlarm(stub);
+    vi.useRealTimers();
 
     const error = await stub.updateMarkdown("Stale write.", staleBase).catch((e: unknown) => e as Error);
     expect(error).toBeInstanceOf(Error);
@@ -190,17 +198,28 @@ describe("scale harness: offline/reconnect merge (Success Criterion #3)", () => 
     const [onlineAgentA, onlineAgentB, offlineAgent] = agentIds;
     const sectionId = sectionIds[0]!;
 
-    const v0 = await stub.getSectionContent(sectionId, offlineAgent!);
+    const empty = await stub.getSectionContent(sectionId, offlineAgent!);
+    const v0 = await stub.updateSectionContent(
+      sectionId,
+      "Architecture baseline.\n\nLOE baseline.\n\nRisk baseline.",
+      empty.baseVersion,
+      onlineAgentA!,
+    );
     // The offline agent captures this baseVersion and then goes dark --
     // simulating "up to 5 minutes offline" (R4). It keeps generating local
     // edits against `v0` while other agents' writes land on the server.
     const offlineBase = v0.baseVersion;
 
-    await stub.updateSectionContent(sectionId, "Line from online agent A.", v0.baseVersion, onlineAgentA!);
+    await stub.updateSectionContent(
+      sectionId,
+      "Architecture from online agent A.\n\nLOE baseline.\n\nRisk baseline.",
+      v0.baseVersion,
+      onlineAgentA!,
+    );
     const afterA = await stub.getSectionContent(sectionId, onlineAgentB!);
     await stub.updateSectionContent(
       sectionId,
-      "Line from online agent A.\n\nLine from online agent B.",
+      "Architecture from online agent A.\n\nLOE from online agent B.\n\nRisk baseline.",
       afterA.baseVersion,
       onlineAgentB!,
     );
@@ -209,14 +228,15 @@ describe("scale harness: offline/reconnect merge (Success Criterion #3)", () => 
     // anchored to the original `offlineBase` it read before going dark.
     const merged = await stub.updateSectionContent(
       sectionId,
-      "Line from online agent A.\n\nLine added while offline.",
+      "Architecture baseline.\n\nLOE baseline.\n\nRisk added while offline.",
       offlineBase,
       offlineAgent!,
     );
 
-    expect(merged.markdown).toContain("Line from online agent A.");
-    expect(merged.markdown).toContain("Line from online agent B.");
-    expect(merged.markdown).toContain("Line added while offline.");
+    expect(merged.status).toBe("applied");
+    expect(merged.markdown).toContain("Architecture from online agent A.");
+    expect(merged.markdown).toContain("LOE from online agent B.");
+    expect(merged.markdown).toContain("Risk added while offline.");
   });
 });
 
@@ -245,14 +265,16 @@ describe("scale harness: cross-section scale (Success Criterion #4)", () => {
     await Promise.all(
       sectionIds.map(async (sectionId, i) => {
         const agentId = agentIds[i % AGENT_COUNT]!;
-        const { ms } = await timed(() =>
-          stub.updateSectionContent(
+        const { ms } = await timed(async () => {
+          const result = await stub.updateSectionContent(
             sectionId,
             `Update from ${agentId} on section ${i}.`,
             baseVersions[i]!.baseVersion,
             agentId,
-          ),
-        );
+          );
+          expect(result.status).toBe("applied");
+          return result.markdown;
+        });
         latencies.push(ms);
       }),
     );
@@ -292,14 +314,42 @@ describe("scale harness: hot-section contention", () => {
     const operations = agentIds.flatMap((agentId) =>
       Array.from({ length: WRITES_PER_AGENT }, (_, round) => ({ agentId, round })),
     );
-    await Promise.all(
-      operations.map(async ({ agentId, round }) => {
-        const { ms } = await timed(() =>
-          stub.updateSectionContent(sectionId, `${agentId} note ${round}.`, initial.baseVersion, agentId),
+    const firstAttempts = await Promise.all(
+      operations.map(async (operation) => {
+        const marker = `${operation.agentId} note ${operation.round}.`;
+        const operationStart = performance.now();
+        const result = await stub.updateSectionContent(
+          sectionId,
+          marker,
+          initial.baseVersion,
+          operation.agentId,
         );
-        latencies.push(ms);
+        latencies.push(performance.now() - operationStart);
+        return { operation, result };
       }),
     );
+
+    const conflicts = firstAttempts.filter(({ result }) => result.status === "conflict");
+    expect(firstAttempts.filter(({ result }) => result.status === "applied")).toHaveLength(1);
+    expect(conflicts).toHaveLength(operations.length - 1);
+
+    // A real client would queue conflict recovery rather than stampede the
+    // same hot section again. Re-read/retry each rejected intent against the
+    // latest snapshot; every retry must now apply without guessing.
+    for (const { operation, result } of conflicts) {
+      if (result.status !== "conflict") throw new Error("expected conflict result");
+      expect(result.code).toBe("overlapping_changes");
+      expect(result.recovery).toBe("re_read_and_retry");
+      const current = await stub.getSectionContent(sectionId, operation.agentId);
+      const marker = `${operation.agentId} note ${operation.round}.`;
+      const retry = await stub.updateSectionContent(
+        sectionId,
+        `${current.markdown}\n\n${marker}`,
+        current.baseVersion,
+        operation.agentId,
+      );
+      expect(retry.status).toBe("applied");
+    }
     const totalMs = performance.now() - start;
 
     summarize(
@@ -307,6 +357,7 @@ describe("scale harness: hot-section contention", () => {
       latencies,
     );
     console.info(`[scale-harness] hot-section total wall time: ${totalMs.toFixed(1)}ms`);
+    console.info(`[scale-harness] hot-section explicit conflicts recovered: ${conflicts.length}`);
 
     // Convergence: every agent's note survived, despite all being anchored
     // to the same (increasingly stale, as the DO serializes them one at a
@@ -316,6 +367,7 @@ describe("scale harness: hot-section contention", () => {
     for (const { agentId, round } of operations) {
       expect(final.markdown).toContain(`${agentId} note ${round}.`);
     }
+    expect(conflicts.length).toBeGreaterThan(0);
 
     // Generous bound consistent with the cross-section scenario's -- the
     // point of logging both is to let the numbers themselves be reviewed
@@ -333,18 +385,9 @@ describe("scale harness: structural coherence at scale", () => {
     // table cell -- exactly the disjoint-node-type pattern U2's
     // "nested-structure convergence" test (test/crdt/section-doc.test.ts)
     // already proves safe for an isolated pair, scaled here to 40
-    // concurrent sections instead of one. Deliberately NOT scaled up to
-    // many agents piling onto the SAME small list within one section:
-    // `recreateTransform`'s diffing heuristic operates at node granularity,
-    // and several edits landing inside the very same short list can be seen
-    // as replacing the same list node rather than disjoint items -- exactly
-    // the documented, ACCEPTED edge case in `section-doc.ts`'s
-    // `rebaseOntoLive` comment ("a step that maps onto a region genuinely
-    // overlapping a concurrent edit may fail to apply and is simply
-    // skipped"). That's a property of the diff heuristic's granularity, not
-    // something this unit is scoped to change -- this test extends U2's
-    // proof at the volume/shape it actually demonstrated (disjoint node
-    // types), not a strictly stronger claim it never made.
+    // concurrent sections instead of one. Several edits inside the same
+    // short list can be classified as overlapping and now correctly produce
+    // explicit recovery; this case extends the disjoint-node-type proof.
     const { stub, agentIds, sectionIds } = await setupDocument(2, SECTION_COUNT);
     const [listAgent, tableAgent] = agentIds;
 
@@ -368,10 +411,20 @@ describe("scale harness: structural coherence at scale", () => {
         const editList = baseMarkdown.replace("Item two", "Item two EDITED");
         const editTable = baseMarkdown.replace("b2", "b2 EDITED");
 
-        await Promise.all([
-          stub.updateSectionContent(sectionId, editList, seeded.baseVersion, listAgent!),
-          stub.updateSectionContent(sectionId, editTable, seeded.baseVersion, tableAgent!),
-        ]);
+        await Promise.all(
+          [
+            [editList, listAgent!],
+            [editTable, tableAgent!],
+          ].map(async ([markdown, agentId]) => {
+            const result = await stub.updateSectionContent(
+              sectionId,
+              markdown!,
+              seeded.baseVersion,
+              agentId!,
+            );
+            return result.status;
+          }),
+        );
       }),
     );
 

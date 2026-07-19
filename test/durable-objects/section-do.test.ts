@@ -2,6 +2,7 @@ import { evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { ChangeNotification } from "../../src/durable-objects/section-do.ts";
+import { expectRejection } from "../support/expect-rejection.ts";
 
 let counter = 0;
 
@@ -31,6 +32,30 @@ describe("SectionDurableObject", () => {
     const read = await stub.readMarkdown();
     expect(read.markdown).toBe("Hello, world.");
     expect(read.baseVersion).toBe(updated.baseVersion);
+  });
+
+  it("accepts exactly MAX_SECTION_BYTES measured as UTF-8", async () => {
+    const stub = freshStub();
+    const initial = await stub.readMarkdown();
+    const limit = Number(env.MAX_SECTION_BYTES);
+    const markdown = `${"a".repeat(limit - 4)}💎`;
+    expect(new TextEncoder().encode(markdown)).toHaveLength(limit);
+
+    const result = await stub.updateMarkdown(markdown, initial.baseVersion);
+    expect(result.status).toBe("applied");
+    expect(new TextEncoder().encode(result.markdown)).toHaveLength(limit);
+  });
+
+  it("rejects content over MAX_SECTION_BYTES before mutation", async () => {
+    const stub = freshStub();
+    const initial = await stub.readMarkdown();
+    const markdown = "a".repeat(Number(env.MAX_SECTION_BYTES) + 1);
+
+    const error = await expectRejection(stub.updateMarkdown(markdown, initial.baseVersion));
+    expect(error.name).toBe("SectionSizeLimitError");
+    expect((error as Error & { code?: string }).code).toBe("section_size_limit_exceeded");
+    expect(error.message).toContain(env.MAX_SECTION_BYTES);
+    expect(await stub.readMarkdown()).toEqual(initial);
   });
 
   it("content persists across a simulated hibernation/rehydration cycle", async () => {
@@ -79,29 +104,82 @@ describe("SectionDurableObject", () => {
 
   it("an updateMarkdown call anchored to a baseVersion several updates behind current still merges correctly", async () => {
     const stub = freshStub();
-    const v0 = await stub.readMarkdown();
-    const staleBase = v0.baseVersion;
+    const empty = await stub.readMarkdown();
+    const seeded = await stub.updateMarkdown("Line one.\n\nLine two.\n\nLine three.", empty.baseVersion);
+    const staleBase = seeded.baseVersion;
 
-    await stub.updateMarkdown("Line one.", v0.baseVersion);
-    const v1 = await stub.readMarkdown();
-    await stub.updateMarkdown("Line one.\n\nLine two.", v1.baseVersion);
+    await stub.updateMarkdown("Line one UPDATED.\n\nLine two.\n\nLine three.", seeded.baseVersion);
     const v2 = await stub.readMarkdown();
-    await stub.updateMarkdown("Line one.\n\nLine two.\n\nLine three.", v2.baseVersion);
+    await stub.updateMarkdown("Line one UPDATED.\n\nLine two UPDATED.\n\nLine three.", v2.baseVersion);
 
     // An agent that read the section at v0 (several updates ago -- simulating
-    // 5 minutes offline) submits an edit based on the empty doc.
-    const merged = await stub.updateMarkdown("A late arriving line.", staleBase);
+    // 5 minutes offline) submits a disjoint append based on that older doc.
+    const merged = await stub.updateMarkdown(
+      "Line one.\n\nLine two.\n\nLine three.\n\nA late arriving line.",
+      staleBase,
+    );
 
     // The late edit's content and everything written since must both survive.
     expect(merged.markdown).toContain("A late arriving line.");
-    expect(merged.markdown).toContain("Line one.");
-    expect(merged.markdown).toContain("Line two.");
+    expect(merged.markdown).toContain("Line one UPDATED.");
+    expect(merged.markdown).toContain("Line two UPDATED.");
     expect(merged.markdown).toContain("Line three.");
 
     // Persistence path preserves this, not just the in-memory engine.
     await evictDurableObject(stub);
     const read = await stub.readMarkdown();
     expect(read.markdown).toBe(merged.markdown);
+  });
+
+  it("returns a transport-safe typed conflict without persisting or broadcasting a partial edit", async () => {
+    const stub = freshStub();
+    const initial = await stub.readMarkdown();
+    const seeded = await stub.updateMarkdown("The estimate is three days.", initial.baseVersion);
+    const ws = await (async () => {
+      const response = await stub.fetch("https://section-do/subscribe", {
+        headers: { Upgrade: "websocket" },
+      });
+      const socket = response.webSocket!;
+      socket.accept();
+      return socket;
+    })();
+
+    const firstNotification = new Promise<ChangeNotification>((resolve) => {
+      ws.addEventListener(
+        "message",
+        (event: MessageEvent) => {
+          resolve(JSON.parse(event.data as string) as ChangeNotification);
+        },
+        { once: true },
+      );
+    });
+    const first = await stub.updateMarkdown("The estimate is five days.", seeded.baseVersion);
+    expect((await firstNotification).baseVersion).toBe(first.baseVersion);
+
+    let conflictBroadcast = false;
+    ws.addEventListener(
+      "message",
+      () => {
+        conflictBroadcast = true;
+      },
+      { once: true },
+    );
+    const conflict = await stub.updateMarkdown("The estimate is eight days.", seeded.baseVersion);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(conflict.status).toBe("conflict");
+    if (conflict.status !== "conflict") throw new Error("expected an explicit conflict result");
+    expect(conflict.code).toBe("overlapping_changes");
+    expect(conflict.recovery).toBe("re_read_and_retry");
+    expect(conflict.markdown).toBe(first.markdown);
+    expect(conflict.baseVersion).toBe(first.baseVersion);
+    expect(conflictBroadcast).toBe(false);
+    expect(await stub.readMarkdown()).toEqual({
+      markdown: first.markdown,
+      baseVersion: first.baseVersion,
+    });
+
+    ws.close();
   });
 
   describe("diffSince", () => {

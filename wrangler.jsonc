@@ -4,14 +4,22 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-07-18",
   "compatibility_flags": ["nodejs_compat"],
+  "secrets": {
+    "required": ["ADMIN_SECRET"]
+  },
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
   },
   "vars": {
-    // Local-dev-only placeholder for the `/admin` API-key-minting route's
-    // shared secret (KTD9's out-of-band key generation). Override with
-    // `wrangler secret put ADMIN_SECRET` for any real deployment.
-    "ADMIN_SECRET": "dev-only-change-me"
+    "AMETHYST_ENV": "local",
+    "REALTIME_ENABLED": "true",
+    "MAX_REQUEST_BYTES": "1048576",
+    "MAX_SECTION_BYTES": "262144",
+    "MAX_DOCUMENT_SECTIONS": "100"
   },
   "durable_objects": {
     "bindings": [
@@ -30,5 +38,57 @@
       "tag": "v2",
       "new_sqlite_classes": ["RegistryDurableObject", "AmethystMcpServer"]
     }
-  ]
+  ],
+  // ADMIN_SECRET is intentionally absent. Set it locally in `.dev.vars` and
+  // remotely with `wrangler secret put ADMIN_SECRET --env <environment>`.
+  // Account selection also remains an operator concern: do not commit an
+  // account_id here.
+  "env": {
+    "staging": {
+      "name": "amethyst-staging",
+      "secrets": { "required": ["ADMIN_SECRET"] },
+      "vars": {
+        "AMETHYST_ENV": "staging",
+        "REALTIME_ENABLED": "true",
+        "MAX_REQUEST_BYTES": "1048576",
+        "MAX_SECTION_BYTES": "262144",
+        "MAX_DOCUMENT_SECTIONS": "100"
+      },
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": true }
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "SECTION_DO", "class_name": "SectionDurableObject" },
+          { "name": "DOCUMENT_COORDINATOR_DO", "class_name": "DocumentCoordinatorDurableObject" },
+          { "name": "REGISTRY_DO", "class_name": "RegistryDurableObject" },
+          { "name": "MCP_OBJECT", "class_name": "AmethystMcpServer" }
+        ]
+      }
+    },
+    "production": {
+      "name": "amethyst-production",
+      "secrets": { "required": ["ADMIN_SECRET"] },
+      "vars": {
+        "AMETHYST_ENV": "production",
+        "REALTIME_ENABLED": "true",
+        "MAX_REQUEST_BYTES": "1048576",
+        "MAX_SECTION_BYTES": "262144",
+        "MAX_DOCUMENT_SECTIONS": "100"
+      },
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": true }
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "SECTION_DO", "class_name": "SectionDurableObject" },
+          { "name": "DOCUMENT_COORDINATOR_DO", "class_name": "DocumentCoordinatorDurableObject" },
+          { "name": "REGISTRY_DO", "class_name": "RegistryDurableObject" },
+          { "name": "MCP_OBJECT", "class_name": "AmethystMcpServer" }
+        ]
+      }
+    }
+  }
 }

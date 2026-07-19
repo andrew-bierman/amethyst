@@ -70,6 +70,96 @@ describe("DocumentCoordinatorDurableObject", () => {
       const deleteErr = await expectRejection(stub.deleteSection("does-not-exist", "agent-a"));
       expect(deleteErr.name).toBe("SectionNotFoundError");
     });
+
+    it("allows the exact section-count boundary and rejects the next create without mutation", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      const limit = Number(env.MAX_DOCUMENT_SECTIONS);
+
+      for (let index = 0; index < limit; index += 1) {
+        await stub.createSection(`Section ${index}`, undefined, "agent-a");
+      }
+      expect(await stub.listSections("agent-a")).toHaveLength(limit);
+
+      const error = await expectRejection(stub.createSection("Over limit", undefined, "agent-a"));
+      expect(error.name).toBe("DocumentSectionLimitError");
+      expect((error as Error & { code?: string }).code).toBe("document_section_limit_exceeded");
+      expect(error.message).toContain(String(limit));
+      expect(await stub.listSections("agent-a")).toHaveLength(limit);
+    });
+  });
+
+  describe("whole-document projection", () => {
+    it("recaptures settled coordinator structure on retry instead of reusing stale order", async () => {
+      const stub = freshDoc();
+      await stub.initializeDocument("Plan", "agent-a");
+      await stub.createSection("First", undefined, "agent-a");
+      await runInDurableObject(stub, async (instance, state) => {
+        const original = await state.storage.get<{
+          title: string;
+          collaborators: string[];
+          roles: Record<string, "owner" | "editor" | "viewer">;
+          sections: Array<{ sectionId: string; title: string; createdAt: number }>;
+          claims: Record<string, unknown>;
+          presence: Record<string, unknown>;
+        }>(STORAGE_KEY);
+        if (!original) throw new Error("missing coordinator state");
+        const changed = {
+          ...original,
+          sections: [
+            ...original.sections,
+            { sectionId: "settled-second", title: "Second", createdAt: Date.now() },
+          ],
+        };
+        let reads = 0;
+        const storageRead = vi.spyOn(state.storage, "get").mockImplementation(async () => {
+          reads += 1;
+          return (reads === 1 ? original : changed) as never;
+        });
+        try {
+          const projection = await instance.getMarkdownProjection("agent-a");
+          expect(projection.manifest.map(({ title }) => title)).toEqual(["First", "Second"]);
+          expect(projection.markdown).toBe("## First\n\n## Second");
+        } finally {
+          storageRead.mockRestore();
+        }
+      });
+    });
+
+    it("rechecks read authorization after child reads and leaks no projection after removal", async () => {
+      const stub = freshDoc();
+      await stub.initializeDocument("Private", "agent-a");
+      await stub.createSection("Secret", undefined, "agent-a");
+      await stub.addCollaborator("agent-b", "agent-a", "editor");
+      await stub.transferOwnership("agent-b", "agent-a");
+      await runInDurableObject(stub, async (instance, state) => {
+        const original = await state.storage.get<{
+          title: string;
+          collaborators: string[];
+          roles: Record<string, "owner" | "editor" | "viewer">;
+          sections: Array<{ sectionId: string; title: string; createdAt: number }>;
+          claims: Record<string, unknown>;
+          presence: Record<string, unknown>;
+        }>(STORAGE_KEY);
+        if (!original) throw new Error("missing coordinator state");
+        const revoked = {
+          ...original,
+          collaborators: original.collaborators.filter((agentId) => agentId !== "agent-a"),
+          roles: { "agent-b": "owner" as const },
+        };
+        let reads = 0;
+        const storageRead = vi.spyOn(state.storage, "get").mockImplementation(async () => {
+          reads += 1;
+          return (reads === 1 ? original : revoked) as never;
+        });
+        try {
+          const rejection = await expectRejection(instance.getMarkdownProjection("agent-a"));
+          expect(rejection.name).toBe("NotCollaboratorError");
+        } finally {
+          storageRead.mockRestore();
+        }
+      });
+    });
   });
 
   describe("metadata (R6)", () => {
@@ -270,6 +360,18 @@ describe("DocumentCoordinatorDurableObject", () => {
       await stub.releaseSection(s1.sectionId, "agent-a");
       const claims = await stub.readClaims("agent-a");
       expect(claims).toEqual([]);
+    });
+
+    it("does not release a claim owned by another collaborator", async () => {
+      const stub = freshDoc();
+      await stub.initializeDocument("Plan", "agent-a");
+      await stub.addCollaborator("agent-b", "agent-a", "editor");
+      const section = await stub.createSection("Scope", undefined, "agent-a");
+      await stub.claimSection(section.sectionId, "agent-a");
+      await stub.releaseSection(section.sectionId, "agent-b");
+      expect(await stub.readClaims("agent-a")).toMatchObject([
+        { sectionId: section.sectionId, agentId: "agent-a" },
+      ]);
     });
 
     it("claiming an already-claimed section overwrites the prior claim without rejection (R7: signal, not mutex)", async () => {
