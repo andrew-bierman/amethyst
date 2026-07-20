@@ -6,6 +6,7 @@ import { handleApiRequest } from "./http/router.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
 import { AmethystMcpServer } from "./mcp/server.ts";
 import { REGISTRY_NAME } from "./mcp/tools/shared.ts";
+import { observeRequest } from "./observability.ts";
 import { timingSafeEqual } from "./shared/timing-safe-equal.ts";
 import type { Env } from "./types.ts";
 
@@ -221,117 +222,127 @@ async function handleCredentialMutation(
   );
 }
 
-export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    const configuration = validateConfiguration(env);
+async function handleRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  requestId: string,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const configuration = validateConfiguration(env);
 
-    const contentLength = Number(request.headers.get("content-length") ?? 0);
-    const maxRequestBytes = Number(env.MAX_REQUEST_BYTES);
-    if (configuration.length === 0 && Number.isFinite(contentLength) && contentLength > maxRequestBytes) {
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  const maxRequestBytes = Number(env.MAX_REQUEST_BYTES);
+  if (configuration.length === 0 && Number.isFinite(contentLength) && contentLength > maxRequestBytes) {
+    return safeError(413, "request_too_large", "Request exceeds the configured size limit.");
+  }
+
+  if (url.pathname === "/") {
+    if (configuration.length > 0) {
+      return Response.json({ status: "configuration_error", problems: configuration }, { status: 503 });
+    }
+    return Response.json({ status: "ok", environment: env.AMETHYST_ENV });
+  }
+
+  // All operational routes fail closed before authentication or Durable
+  // Object access when required environment configuration is invalid.
+  if (configuration.length > 0) {
+    return safeError(503, "configuration_error", "Required Worker configuration is invalid.");
+  }
+
+  if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
+    return handleHumanAuthRequest(request, env, maxRequestBytes);
+  }
+
+  const credentialMatch = /^\/admin\/agents\/([^/]+)\/api-key$/.exec(url.pathname);
+  let credentialAgentId: string | undefined;
+  if (credentialMatch) {
+    try {
+      credentialAgentId = decodeURIComponent(credentialMatch[1]!);
+    } catch {
+      return safeError(400, "malformed_path_encoding", "Path contains malformed percent encoding.");
+    }
+  }
+  if (credentialAgentId !== undefined && ["POST", "PUT", "DELETE"].includes(request.method)) {
+    const action = request.method === "POST" ? "mint" : request.method === "PUT" ? "rotate" : "revoke";
+    return handleCredentialMutation(request, env, credentialAgentId, action);
+  }
+
+  if (url.pathname === "/admin/audit/credentials" && request.method === "GET") {
+    const authorization = authorizeOperator(request, env);
+    if (!authorization.ok) return authorization.response;
+    const cursor = Number(url.searchParams.get("cursor") ?? 0);
+    const limit = Number(url.searchParams.get("limit") ?? 100);
+    if (
+      !Number.isSafeInteger(cursor) ||
+      cursor < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    ) {
+      return safeError(400, "invalid_pagination", "Cursor and limit are outside the supported range.");
+    }
+    const page = await env.REGISTRY_DO.getByName(REGISTRY_NAME).listCredentialAudit(cursor, limit);
+    return Response.json(page);
+  }
+
+  if (url.pathname === "/admin/audit/browser" && request.method === "GET") {
+    const authorization = authorizeOperator(request, env);
+    if (!authorization.ok) return authorization.response;
+    const cursor = Number(url.searchParams.get("cursor") ?? 0);
+    const limit = Number(url.searchParams.get("limit") ?? 100);
+    if (
+      !Number.isSafeInteger(cursor) ||
+      cursor < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    ) {
+      return safeError(400, "invalid_pagination", "Cursor and limit are outside the supported range.");
+    }
+    return Response.json(await env.REGISTRY_DO.getByName(REGISTRY_NAME).listBrowserAudit(cursor, limit));
+  }
+
+  if (url.pathname === "/api/v1" || url.pathname.startsWith("/api/v1/")) {
+    if (request.method === "OPTIONS") return (await handleApiRequest(request, env))!;
+    // A WebSocket upgrade response uses status 101, which the Elysia web
+    // response mapper intentionally does not reconstruct. Keep the upgrade
+    // transport on the same authenticated application adapter directly.
+    if (/^\/api\/v1\/documents\/[^/]+\/events\/stream$/.test(url.pathname)) {
+      return (await handleApiRequest(request, env))!;
+    }
+    return getElysiaApi(env).handle(request);
+  }
+
+  if (url.pathname === "/mcp") {
+    const body = await readBoundedBody(request.clone(), maxRequestBytes);
+    if (!body.ok) {
       return safeError(413, "request_too_large", "Request exceeds the configured size limit.");
     }
+    const auth = await authenticateRequest(request, env);
+    if (!auth.ok) return unauthorized(auth.message);
 
-    if (url.pathname === "/") {
-      if (configuration.length > 0) {
-        return Response.json({ status: "configuration_error", problems: configuration }, { status: 503 });
-      }
-      return Response.json({ status: "ok", environment: env.AMETHYST_ENV });
-    }
+    // Threads the resolved identity onto this MCP session's Durable
+    // Object via `ctx.props` -- the exact mechanism `McpAgent.serve()`
+    // itself reads internally (`getAgentByName(namespace, name, { props:
+    // ctx.props, ... })`) and the same one `OAuthProvider` relies on for
+    // its own auth model. Every tool handler in `AmethystMcpServer` reads
+    // `this.props.callerAgentId` -- never a raw key. `ExecutionContext`
+    // doesn't declare `.props` in its ambient type, hence the cast.
+    (ctx as ExecutionContext & { props?: Record<string, unknown> }).props = {
+      callerAgentId: auth.callerAgentId,
+      tenantId: auth.tenantId,
+      requestId,
+    };
 
-    // All operational routes fail closed before authentication or Durable
-    // Object access when required environment configuration is invalid.
-    if (configuration.length > 0) {
-      return safeError(503, "configuration_error", "Required Worker configuration is invalid.");
-    }
+    return mcpHandler.fetch(request, env, ctx);
+  }
 
-    if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
-      return handleHumanAuthRequest(request, env, maxRequestBytes);
-    }
+  return new Response("Not found", { status: 404 });
+}
 
-    const credentialMatch = /^\/admin\/agents\/([^/]+)\/api-key$/.exec(url.pathname);
-    let credentialAgentId: string | undefined;
-    if (credentialMatch) {
-      try {
-        credentialAgentId = decodeURIComponent(credentialMatch[1]!);
-      } catch {
-        return safeError(400, "malformed_path_encoding", "Path contains malformed percent encoding.");
-      }
-    }
-    if (credentialAgentId !== undefined && ["POST", "PUT", "DELETE"].includes(request.method)) {
-      const action = request.method === "POST" ? "mint" : request.method === "PUT" ? "rotate" : "revoke";
-      return handleCredentialMutation(request, env, credentialAgentId, action);
-    }
-
-    if (url.pathname === "/admin/audit/credentials" && request.method === "GET") {
-      const authorization = authorizeOperator(request, env);
-      if (!authorization.ok) return authorization.response;
-      const cursor = Number(url.searchParams.get("cursor") ?? 0);
-      const limit = Number(url.searchParams.get("limit") ?? 100);
-      if (
-        !Number.isSafeInteger(cursor) ||
-        cursor < 0 ||
-        !Number.isSafeInteger(limit) ||
-        limit < 1 ||
-        limit > 100
-      ) {
-        return safeError(400, "invalid_pagination", "Cursor and limit are outside the supported range.");
-      }
-      const page = await env.REGISTRY_DO.getByName(REGISTRY_NAME).listCredentialAudit(cursor, limit);
-      return Response.json(page);
-    }
-
-    if (url.pathname === "/admin/audit/browser" && request.method === "GET") {
-      const authorization = authorizeOperator(request, env);
-      if (!authorization.ok) return authorization.response;
-      const cursor = Number(url.searchParams.get("cursor") ?? 0);
-      const limit = Number(url.searchParams.get("limit") ?? 100);
-      if (
-        !Number.isSafeInteger(cursor) ||
-        cursor < 0 ||
-        !Number.isSafeInteger(limit) ||
-        limit < 1 ||
-        limit > 100
-      ) {
-        return safeError(400, "invalid_pagination", "Cursor and limit are outside the supported range.");
-      }
-      return Response.json(await env.REGISTRY_DO.getByName(REGISTRY_NAME).listBrowserAudit(cursor, limit));
-    }
-
-    if (url.pathname === "/api/v1" || url.pathname.startsWith("/api/v1/")) {
-      if (request.method === "OPTIONS") return (await handleApiRequest(request, env))!;
-      // A WebSocket upgrade response uses status 101, which the Elysia web
-      // response mapper intentionally does not reconstruct. Keep the upgrade
-      // transport on the same authenticated application adapter directly.
-      if (/^\/api\/v1\/documents\/[^/]+\/events\/stream$/.test(url.pathname)) {
-        return (await handleApiRequest(request, env))!;
-      }
-      return getElysiaApi(env).handle(request);
-    }
-
-    if (url.pathname === "/mcp") {
-      const body = await readBoundedBody(request.clone(), maxRequestBytes);
-      if (!body.ok) {
-        return safeError(413, "request_too_large", "Request exceeds the configured size limit.");
-      }
-      const auth = await authenticateRequest(request, env);
-      if (!auth.ok) return unauthorized(auth.message);
-
-      // Threads the resolved identity onto this MCP session's Durable
-      // Object via `ctx.props` -- the exact mechanism `McpAgent.serve()`
-      // itself reads internally (`getAgentByName(namespace, name, { props:
-      // ctx.props, ... })`) and the same one `OAuthProvider` relies on for
-      // its own auth model. Every tool handler in `AmethystMcpServer` reads
-      // `this.props.callerAgentId` -- never a raw key. `ExecutionContext`
-      // doesn't declare `.props` in its ambient type, hence the cast.
-      (ctx as ExecutionContext & { props?: Record<string, unknown> }).props = {
-        callerAgentId: auth.callerAgentId,
-        tenantId: auth.tenantId,
-      };
-
-      return mcpHandler.fetch(request, env, ctx);
-    }
-
-    return new Response("Not found", { status: 404 });
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return observeRequest(request, env, (requestId) => handleRequest(request, env, ctx, requestId));
   },
 } satisfies ExportedHandler<Env>;
