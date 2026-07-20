@@ -33,6 +33,9 @@ async function responseJson(response, label, expectedStatus) {
     const code = body?.error?.code ?? "unexpected_response";
     throw new Error(`${label} failed with HTTP ${response.status} (${code})`);
   }
+  if (!/^[0-9a-f-]{36}$/.test(response.headers.get("x-amethyst-request-id") ?? "")) {
+    throw new Error(`${label} omitted the server-generated request ID`);
+  }
   return body;
 }
 

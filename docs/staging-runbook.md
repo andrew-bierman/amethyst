@@ -49,6 +49,19 @@ Deploy the API first because the web Worker has a service binding to `amethyst-s
 
 For each switch, prove the blocked operation, prove the documented safety operation remains available, restore the switch to `true`, redeploy, and prove normal behavior resumes. Attach redacted request IDs, statuses/error codes, both deployment version IDs, and UTC boundaries to the release record. Never attach credentials or document content.
 
+### Observability evidence
+
+The API Worker emits one `http.request.completed` event for every request and returns the same server-generated value in `x-amethyst-request-id` for ordinary HTTP responses. The remote smoke fails if a checked API response omits that header. WebSocket upgrades retain the ID in the server-side event because their immutable upgrade response cannot be reconstructed safely.
+
+In Cloudflare Workers Logs for `amethyst-staging`, filter the release window to `event = http.request.completed` and capture these redacted views:
+
+1. Group by `surface`, `route`, `status`, `outcome`, and `errorCategory`; confirm the health, operator, MCP, REST, and auth surfaces exercised by the release are present.
+2. Filter one smoke response's `requestId`; confirm exactly one completion event has the expected method, normalized route, status, environment, and non-negative `latencyMs`.
+3. Filter `outcome = server_error`; investigate every event before accepting the release. A rehearsed `service_unavailable` response is expected only inside its recorded kill-switch window.
+4. Inspect the event field set and sampled serialized values. Reject the release if logs contain raw paths, query strings, headers, cookies, keys, tenant/principal/document/section identifiers, Markdown, or exception messages.
+
+Attach screenshots or exported aggregate results, the redacted correlated request ID, query filters, UTC window, and deployed version ID to the release record. These request-completion events prove edge behavior only; coordinator/section hop correlation and product activation/reconciliation events require their own evidence before U7 is complete.
+
 ## Rollback
 
 Identify the last verified version from the deployment record, check that no incompatible Durable Object class migration or binding deletion occurred, then run:

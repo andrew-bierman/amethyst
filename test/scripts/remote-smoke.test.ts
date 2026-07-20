@@ -82,4 +82,25 @@ describe("remote staging smoke", () => {
       }),
     ).rejects.toThrow();
   });
+
+  it("rejects a release whose API responses cannot be correlated", async () => {
+    const uncorrelatedFetch: typeof fetch = async (input, init) => {
+      const response = await workerFetch(input, init);
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.hostname === "worker.example" && url.pathname === "/") {
+        response.headers.delete("x-amethyst-request-id");
+      }
+      return response;
+    };
+
+    await expect(
+      runRemoteSmoke({
+        origin: "https://worker.example",
+        webOrigin: "https://app.example",
+        adminSecret: env.ADMIN_SECRET,
+        fetchImpl: uncorrelatedFetch,
+        expectedEnvironment: "local",
+      }),
+    ).rejects.toThrow("health omitted the server-generated request ID");
+  });
 });
