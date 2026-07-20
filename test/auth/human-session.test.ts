@@ -96,4 +96,31 @@ describe("human tenant sessions", () => {
     expect(afterRemoval.status).toBe(403);
     expect(await afterRemoval.json()).toMatchObject({ error: { code: "tenant_required" } });
   });
+
+  it("rejects an expired Better Auth session before document routing", async () => {
+    const context = await testAuth.$context;
+    const user = await context.test.saveUser(
+      context.test.createUser({ email: "expired-session@amethyst.test" }),
+    );
+    const organization = await context.test.saveOrganization?.(
+      context.test.createOrganization?.({ name: "Expired Session Tenant", slug: "expired-session-tenant" }) ??
+        {},
+    );
+    const organizationId = String(organization?.id);
+    await context.test.addMember?.({ userId: user.id, organizationId, role: "member" });
+    const login = await context.test.login({ userId: user.id });
+    await env
+      .AUTH_DB!.prepare('UPDATE "session" SET "activeOrganizationId" = ?, "expiresAt" = ? WHERE "id" = ?')
+      .bind(organizationId, Date.now() - 1_000, login.session.id)
+      .run();
+
+    const response = await worker.fetch(
+      new Request("https://amethyst.test/api/v1/documents", { headers: login.headers }),
+      env,
+      createExecutionContext(),
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: { code: "unauthorized" } });
+  });
 });
