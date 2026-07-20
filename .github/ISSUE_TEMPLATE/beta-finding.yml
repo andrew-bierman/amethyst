@@ -1,0 +1,74 @@
+name: Beta finding
+description: Capture an observed design-partner workflow failure with linked evidence
+title: "[Beta] "
+labels: ["beta-finding"]
+body:
+  - type: input
+    id: exercise
+    attributes:
+      label: Exercise ID
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Affected outcome
+      options:
+        - Activation
+        - Consolidation
+        - Reconciliation
+        - Recovery
+        - Completion
+        - Repeat intent
+    validations:
+      required: true
+  - type: textarea
+    id: observation
+    attributes:
+      label: Observed behavior
+      description: Describe what the participant experienced. Do not include document content or credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Workflow impact
+      description: State the manual work, delay, loss of trust, or failed outcome caused by the behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Link only partner-approved, access-controlled evidence. Never link raw logs or screenshots; confirm document content, identities, credentials, repository names, and infrastructure details were redacted.
+    validations:
+      required: true
+  - type: checkboxes
+    id: evidence_safety
+    attributes:
+      label: Evidence safety
+      options:
+        - label: Partner approval is recorded for the linked evidence.
+          required: true
+        - label: The link is access-controlled and has a deletion date.
+          required: true
+        - label: Content, identities, credentials, repository names, and infrastructure details are redacted.
+          required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: Recovery attempted
+      description: Record what the participant tried and whether any contribution was lost.
+    validations:
+      required: true
+  - type: dropdown
+    id: gate
+    attributes:
+      label: Next-exercise gate
+      options:
+        - Blocks next exercise
+        - Fix before broader beta
+        - Measure again
+        - Non-blocking observation
+    validations:
+      required: true

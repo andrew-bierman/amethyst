@@ -1,0 +1,2 @@
+schemaVersion,exerciseId,tenantId,documentId,leadId,occurredAt,event,participantId,surface,sectionId,documentRevision,actionKind,failureKind,outcome,elapsedMs,repeatIntent,evidenceRef,facilitatorNote
+1,,,,,,,,,,,,,,,,,
