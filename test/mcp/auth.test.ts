@@ -599,6 +599,49 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
       expect(exported.status).toBe(200);
       expect(exported.headers.get("cache-control")).toBe("no-store");
       expect(await exported.json()).toMatchObject({ exercise: { exerciseId: payload.exerciseId } });
+
+      const unauthorizedDelete = await worker.fetch(
+        new Request(`https://worker.example/admin/beta/exercises/${payload.exerciseId}`, {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ reason: "partner retention decision" }),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(unauthorizedDelete.status).toBe(401);
+      const missingReason = await worker.fetch(
+        new Request(`https://worker.example/admin/beta/exercises/${payload.exerciseId}`, {
+          method: "DELETE",
+          headers,
+          body: JSON.stringify({}),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(missingReason.status).toBe(400);
+      expect(await missingReason.json()).toMatchObject({ error: { code: "invalid_deletion_reason" } });
+      const deleted = await worker.fetch(
+        new Request(`https://worker.example/admin/beta/exercises/${payload.exerciseId}`, {
+          method: "DELETE",
+          headers,
+          body: JSON.stringify({ reason: "partner retention decision" }),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(deleted.status).toBe(204);
+      expect(deleted.headers.get("cache-control")).toBe("no-store");
+      const replayed = await worker.fetch(
+        new Request(`https://worker.example/admin/beta/exercises/${payload.exerciseId}`, {
+          method: "DELETE",
+          headers,
+          body: JSON.stringify({ reason: "retry after lost response" }),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(replayed.status).toBe(204);
     });
   });
 });

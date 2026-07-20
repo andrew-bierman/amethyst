@@ -790,5 +790,34 @@ describe("RegistryDurableObject (U7 gap-resolution)", () => {
         }),
       ).toEqual({ recorded: false });
     });
+
+    it("deletes exported exercise evidence and releases the document association", async () => {
+      const registry = freshRegistry();
+      await env.DOCUMENT_COORDINATOR_DO.getByName("deletion-doc").initializeDocument("Beta", "lead");
+      const input = {
+        exerciseId: "deletion-exercise",
+        tenantId: LEGACY_TENANT_ID,
+        documentId: "deletion-doc",
+        leadId: "lead",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      };
+      expect(await registry.registerBetaExercise(input, "facilitator")).toMatchObject({ ok: true });
+      expect(await registry.deleteBetaExercise(input.exerciseId, "operator-a", "retention decision")).toBe(
+        true,
+      );
+      expect(await registry.deleteBetaExercise(input.exerciseId, "operator-a", "retry")).toBe(false);
+      expect(await registry.getBetaExercise(input.exerciseId)).toBeUndefined();
+      expect(await registry.listBetaDeletionAudit()).toEqual([
+        expect.objectContaining({
+          exerciseId: input.exerciseId,
+          documentId: input.documentId,
+          actorId: "operator-a",
+          reason: "retention decision",
+        }),
+      ]);
+      expect(
+        await registry.registerBetaExercise({ ...input, exerciseId: "replacement-exercise" }, "facilitator"),
+      ).toMatchObject({ ok: true });
+    });
   });
 });

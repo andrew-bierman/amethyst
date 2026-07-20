@@ -62,6 +62,13 @@ export async function runRemoteSmoke({
   let transport;
   let docId;
   let sectionId;
+  let requirementsSectionId;
+  let exerciseId;
+  let exerciseMayExist = false;
+  let browserCookie;
+  let browserCsrfToken;
+  let operationError;
+  const cleanupErrors = [];
   const markdown = "Use Durable Objects.\n\nEstimate: three days.";
   const checks = [];
   const request = (input, init = {}) => {
@@ -138,9 +145,29 @@ export async function runRemoteSmoke({
           arguments: { title: `Staging smoke ${suffix}`, operationId: `smoke-${suffix}` },
         }),
       ).docId;
+      requirementsSectionId = mcpPayload(
+        await client.callTool({ name: "create_section", arguments: { docId, title: "Requirements" } }),
+      ).sectionId;
       sectionId = mcpPayload(
         await client.callTool({ name: "create_section", arguments: { docId, title: "Architecture" } }),
       ).sectionId;
+      exerciseId = `smoke-exercise-${suffix}`;
+      exerciseMayExist = true;
+      await responseJson(
+        await request(`${origin}/admin/beta/exercises`, {
+          method: "POST",
+          headers: operatorHeaders,
+          body: JSON.stringify({
+            exerciseId,
+            tenantId: "legacy",
+            documentId: docId,
+            leadId: "staging-smoke-lead",
+            startedAt: new Date(startedAt).toISOString(),
+          }),
+        }),
+        "beta exercise registration",
+        201,
+      );
       const baseline = mcpPayload(
         await client.callTool({ name: "read_section", arguments: { docId, sectionId } }),
       );
@@ -165,7 +192,8 @@ export async function runRemoteSmoke({
         "Markdown projection",
         200,
       );
-      if (projection.data?.markdown !== `## Architecture\n\n${markdown}`) {
+      const expected = `## Requirements\n\n## Architecture\n\n${markdown}`;
+      if (projection.data?.markdown !== expected) {
         throw new Error("complete Markdown projection did not preserve the expected content");
       }
     });
@@ -174,7 +202,7 @@ export async function runRemoteSmoke({
       const invite = await responseJson(
         await api(`/documents/${docId}/browser-invites`, {
           method: "POST",
-          body: JSON.stringify({ principalId: "staging-smoke-browser", role: "viewer", expiresInSeconds: 300 }),
+          body: JSON.stringify({ principalId: "staging-smoke-browser", role: "editor", expiresInSeconds: 300 }),
         }),
         "browser invite",
         201,
@@ -185,44 +213,140 @@ export async function runRemoteSmoke({
         body: JSON.stringify({ inviteToken: invite.data?.inviteToken }),
       });
       const exchange = await responseJson(exchangeResponse, "browser invite exchange", 201);
-      const cookie = exchangeResponse.headers.get("set-cookie")?.split(";", 1)[0];
-      if (!cookie) throw new Error("browser exchange omitted the secure session cookie");
+      browserCookie = exchangeResponse.headers.get("set-cookie")?.split(";", 1)[0];
+      browserCsrfToken = exchange.data?.csrfToken;
+      if (!browserCookie) throw new Error("browser exchange omitted the secure session cookie");
       await responseJson(
-        await request(`${origin}/api/v1/documents/${docId}/markdown`, { headers: { cookie } }),
+        await request(`${origin}/api/v1/documents/${docId}/markdown`, { headers: { cookie: browserCookie } }),
         "browser Markdown read",
         200,
       );
+      const requirements = await responseJson(
+        await request(`${origin}/api/v1/documents/${docId}/sections/${requirementsSectionId}`, {
+          headers: { cookie: browserCookie },
+        }),
+        "browser requirements read",
+        200,
+      );
+      const browserMarkdown = "Notifications must not embed document content.";
+      const browserUpdate = await responseJson(
+        await request(`${origin}/api/v1/documents/${docId}/sections/${requirementsSectionId}`, {
+          method: "PUT",
+          headers: {
+            cookie: browserCookie,
+            origin,
+            "x-amethyst-csrf": browserCsrfToken,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            markdown: browserMarkdown,
+            baseVersion: requirements.data?.baseVersion,
+          }),
+        }),
+        "browser contribution",
+        200,
+      );
+      if (browserUpdate.data?.status !== "applied") throw new Error("browser contribution did not apply");
       await responseJson(
         await request(`${origin}/api/v1/browser/session/logout`, {
           method: "POST",
-          headers: { cookie, origin, "x-amethyst-csrf": exchange.data?.csrfToken },
+          headers: { cookie: browserCookie, origin, "x-amethyst-csrf": browserCsrfToken },
         }),
         "browser logout",
         200,
       );
+      browserCookie = undefined;
+      browserCsrfToken = undefined;
       const loggedOut = await request(`${origin}/api/v1/documents/${docId}/markdown`, {
-        headers: { cookie },
+        headers: { cookie: exchangeResponse.headers.get("set-cookie")?.split(";", 1)[0] ?? "" },
       });
       if (loggedOut.status !== 401) throw new Error("logged-out browser session remained usable");
     });
+
+    await check("beta_activation", async () => {
+      const evidence = await responseJson(
+        await request(`${origin}/admin/beta/exercises/${exerciseId}`, { headers: operatorHeaders }),
+        "beta exercise evidence",
+        200,
+      );
+      if (evidence.exercise?.technicalActivationCandidate !== true) {
+        throw new Error("beta exercise did not reach a technical activation candidate");
+      }
+      const surfaces = new Set(evidence.exercise?.events?.map((event) => event.surface));
+      if (!surfaces.has("mcp") || !surfaces.has("web")) {
+        throw new Error("beta exercise did not capture MCP and web surfaces");
+      }
+      const projection = await responseJson(
+        await api(`/documents/${docId}/markdown`),
+        "multi-surface Markdown projection",
+        200,
+      );
+      if (
+        projection.data?.markdown !==
+        `## Requirements\n\nNotifications must not embed document content.\n\n## Architecture\n\n${markdown}`
+      ) {
+        throw new Error("multi-surface Markdown projection is incomplete");
+      }
+    });
+  } catch (error) {
+    operationError = error;
   } finally {
-    if (transport?.sessionId) await transport.terminateSession().catch(() => undefined);
-    await client?.close().catch(() => undefined);
-    if (credentialMayExist) {
-      const revoked = await request(`${origin}/admin/agents/${agentId}/api-key`, {
-        method: "DELETE",
-        headers: operatorHeaders,
-        body: JSON.stringify({ reason: "automated staging release smoke cleanup" }),
-      });
-      if (revoked.status !== 200 && revoked.status !== 404) {
-        await responseJson(revoked, "credential revoke", 200);
+    if (browserCookie && browserCsrfToken) {
+      try {
+        await responseJson(
+          await request(`${origin}/api/v1/browser/session/logout`, {
+            method: "POST",
+            headers: { cookie: browserCookie, origin, "x-amethyst-csrf": browserCsrfToken },
+          }),
+          "browser session cleanup",
+          200,
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
       }
-      if (apiKey) {
-        const rejected = await api("/documents");
-        if (rejected.status !== 401) throw new Error("revoked smoke credential remained usable");
-      }
-      checks.push({ name: "credential_revocation", durationMs: 0, status: "passed" });
     }
+    if (transport?.sessionId) await transport.terminateSession().catch((error) => cleanupErrors.push(error));
+    await client?.close().catch((error) => cleanupErrors.push(error));
+    if (exerciseMayExist && exerciseId) {
+      try {
+        const deleted = await request(`${origin}/admin/beta/exercises/${exerciseId}`, {
+          method: "DELETE",
+          headers: operatorHeaders,
+          body: JSON.stringify({ reason: "automated staging release smoke cleanup" }),
+        });
+        await responseJson(deleted, "beta exercise cleanup", 204);
+        checks.push({ name: "beta_exercise_cleanup", durationMs: 0, status: "passed" });
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (credentialMayExist) {
+      try {
+        const revoked = await request(`${origin}/admin/agents/${agentId}/api-key`, {
+          method: "DELETE",
+          headers: operatorHeaders,
+          body: JSON.stringify({ reason: "automated staging release smoke cleanup" }),
+        });
+        if (revoked.status !== 200 && revoked.status !== 404) {
+          await responseJson(revoked, "credential revoke", 200);
+        }
+        if (apiKey) {
+          const rejected = await api("/documents");
+          if (rejected.status !== 401) throw new Error("revoked smoke credential remained usable");
+        }
+        checks.push({ name: "credential_revocation", durationMs: 0, status: "passed" });
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+  }
+
+  if (operationError && cleanupErrors.length === 0) throw operationError;
+  if (operationError || cleanupErrors.length > 0) {
+    throw new AggregateError(
+      [...(operationError ? [operationError] : []), ...cleanupErrors],
+      "Remote staging smoke or cleanup failed",
+    );
   }
 
   return { status: "passed", origin, durationMs: now() - startedAt, checks };

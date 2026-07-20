@@ -37,6 +37,8 @@ describe("remote staging smoke", () => {
       "mcp_discovery",
       "document_lifecycle",
       "browser_participation",
+      "beta_activation",
+      "beta_exercise_cleanup",
       "credential_revocation",
     ]);
   });
@@ -63,6 +65,75 @@ describe("remote staging smoke", () => {
       }),
     ).rejects.toThrow("response lost after commit");
     expect(cleanupAttempted).toBe(true);
+  });
+
+  it("still revokes the credential when beta cleanup loses its response", async () => {
+    let betaCleanupAttempted = false;
+    let credentialCleanupAttempted = false;
+    const lossyCleanupFetch: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      const response = await workerFetch(input, init);
+      if (url.pathname.startsWith("/admin/beta/exercises/") && init?.method === "DELETE") {
+        betaCleanupAttempted = true;
+        throw new Error("beta cleanup response lost after commit");
+      }
+      if (url.pathname.includes("/admin/agents/") && init?.method === "DELETE") {
+        credentialCleanupAttempted = true;
+      }
+      return response;
+    };
+
+    await expect(
+      runRemoteSmoke({
+        origin: "https://worker.example",
+        webOrigin: "https://app.example",
+        adminSecret: env.ADMIN_SECRET,
+        fetchImpl: lossyCleanupFetch,
+        expectedEnvironment: "local",
+      }),
+    ).rejects.toThrow("Remote staging smoke or cleanup failed");
+    expect(betaCleanupAttempted).toBe(true);
+    expect(credentialCleanupAttempted).toBe(true);
+  });
+
+  it("logs out an editor session when browser participation fails midway", async () => {
+    let cookie = "";
+    let failBrowserRead = true;
+    const interruptedBrowserFetch: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      const response = await workerFetch(input, init);
+      if (url.pathname === "/api/v1/browser/invites/exchange") {
+        cookie = response.headers.get("set-cookie")?.split(";", 1)[0] ?? "";
+      }
+      if (
+        failBrowserRead &&
+        cookie &&
+        url.pathname.includes("/sections/") &&
+        new Headers(init?.headers).get("cookie") === cookie
+      ) {
+        failBrowserRead = false;
+        return Response.json(
+          { error: { code: "injected", message: "failure", retryable: true } },
+          { status: 500 },
+        );
+      }
+      return response;
+    };
+
+    await expect(
+      runRemoteSmoke({
+        origin: "https://worker.example",
+        webOrigin: "https://app.example",
+        adminSecret: env.ADMIN_SECRET,
+        fetchImpl: interruptedBrowserFetch,
+        expectedEnvironment: "local",
+      }),
+    ).rejects.toThrow();
+    expect(cookie).not.toBe("");
+    const rejected = await workerFetch("https://worker.example/api/v1/documents", {
+      headers: { cookie },
+    });
+    expect(rejected.status).toBe(401);
   });
 
   it("fails within the configured bound when the staging edge stalls", async () => {

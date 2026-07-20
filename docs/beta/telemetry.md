@@ -35,6 +35,8 @@ The required source of truth is the versioned facilitator event ledger in `event
 `surface` is one of `web`, `mcp`, `rest`, or `sdk`. A surface counts only after it persists or reads authoritative shared state; opening a page or listing MCP tools does not count as contribution.
 Surface attribution is diagnostic and corroborative: SDK identification is a client header, not a security boundary or final activation verdict.
 
+Operator deletion of an exercise is irreversible and requires a reason. Export and reconcile the evidence first; deletion frees the document association and retains only a bounded, content-free audit tombstone with the exercise/document IDs, operator, reason, and timestamp.
+
 ## Derived metrics
 
 - `activated`: at least two distinct participants using two distinct surfaces persisted contributions for the same exercise.

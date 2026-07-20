@@ -69,6 +69,9 @@ function classifyRoute(pathname: string): Pick<RequestCompletedEvent, "surface" 
   if (pathname === "/admin/audit/browser") {
     return { surface: "operator", route: "/admin/audit/browser" };
   }
+  if (pathname === "/admin/beta/exercises" || /^\/admin\/beta\/exercises\/[^/]+$/.test(pathname)) {
+    return { surface: "operator", route: "/admin/beta/exercises/:exerciseId" };
+  }
   if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
     return { surface: "rest", route: "/api/v1/*" };
   }

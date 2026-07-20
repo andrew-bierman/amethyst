@@ -144,6 +144,15 @@ export type CredentialMutationResult =
   | { ok: true; credentialId: string; apiKey?: string }
   | { ok: false; code: "credential_exists" | "credential_not_found" };
 
+export interface BetaExerciseDeletionAuditEvent {
+  id: string;
+  timestamp: string;
+  exerciseId: string;
+  documentId: string;
+  actorId: string;
+  reason: string;
+}
+
 interface RegistryState {
   /** docId -> title. A docId's presence as a key here is the definition of "known document" (see `hasDocument`). */
   documents: Record<string, string>;
@@ -174,6 +183,8 @@ interface RegistryState {
   betaExercises: Record<string, BetaExerciseRecord>;
   /** A document belongs to at most one active beta exercise. */
   betaExerciseByDocument: Record<string, string>;
+  /** Redacted proof of destructive beta-evidence deletion. */
+  betaDeletionAudit: BetaExerciseDeletionAuditEvent[];
 }
 
 export const STORAGE_KEY = "registry-state";
@@ -204,6 +215,7 @@ function emptyState(): RegistryState {
     realtimeClosures: {},
     betaExercises: {},
     betaExerciseByDocument: {},
+    betaDeletionAudit: [],
   };
 }
 
@@ -880,6 +892,34 @@ export class RegistryDurableObject extends DurableObject<Env> {
   async getBetaExercise(exerciseId: string): Promise<BetaExerciseRecord | undefined> {
     const state = await this.#getState();
     return Object.hasOwn(state.betaExercises, exerciseId) ? state.betaExercises[exerciseId] : undefined;
+  }
+
+  async deleteBetaExercise(exerciseId: string, actorId: string, reason: string): Promise<boolean> {
+    const state = await this.#getState();
+    if (!Object.hasOwn(state.betaExercises, exerciseId)) return false;
+    const exercise = state.betaExercises[exerciseId]!;
+    delete state.betaExercises[exerciseId];
+    if (state.betaExerciseByDocument[exercise.documentId] === exerciseId) {
+      delete state.betaExerciseByDocument[exercise.documentId];
+    }
+    state.betaDeletionAudit.push({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      exerciseId,
+      documentId: exercise.documentId,
+      actorId,
+      reason,
+    });
+    if (state.betaDeletionAudit.length > CREDENTIAL_AUDIT_LIMIT) {
+      state.betaDeletionAudit.splice(0, state.betaDeletionAudit.length - CREDENTIAL_AUDIT_LIMIT);
+    }
+    await this.#persist(state);
+    return true;
+  }
+
+  async listBetaDeletionAudit(): Promise<BetaExerciseDeletionAuditEvent[]> {
+    const state = await this.#getState();
+    return [...state.betaDeletionAudit].reverse();
   }
 
   async recordBetaContribution(input: {

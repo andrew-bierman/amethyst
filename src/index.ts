@@ -342,7 +342,7 @@ async function handleRequest(
   }
 
   const betaExerciseMatch = /^\/admin\/beta\/exercises\/([^/]+)$/.exec(url.pathname);
-  if (betaExerciseMatch && request.method === "GET") {
+  if (betaExerciseMatch && ["GET", "DELETE"].includes(request.method)) {
     const authorization = authorizeOperator(request, env);
     if (!authorization.ok) return authorization.response;
     let exerciseId: string;
@@ -351,7 +351,28 @@ async function handleRequest(
     } catch {
       return safeError(400, "malformed_path_encoding", "Path contains malformed percent encoding.");
     }
-    const exercise = await env.REGISTRY_DO.getByName(REGISTRY_NAME).getBetaExercise(exerciseId);
+    const registry = env.REGISTRY_DO.getByName(REGISTRY_NAME);
+    if (request.method === "DELETE") {
+      const body = await readJson(request, maxRequestBytes);
+      if (body === "too_large") {
+        return safeError(413, "request_too_large", "Request exceeds the configured size limit.");
+      }
+      const reason =
+        body &&
+        typeof body === "object" &&
+        !Array.isArray(body) &&
+        Object.keys(body).length === 1 &&
+        "reason" in body &&
+        typeof body.reason === "string"
+          ? body.reason.trim()
+          : "";
+      if (!reason || reason.length > 500) {
+        return safeError(400, "invalid_deletion_reason", "A bounded deletion reason is required.");
+      }
+      await registry.deleteBetaExercise(exerciseId, authorization.actorId, reason);
+      return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    }
+    const exercise = await registry.getBetaExercise(exerciseId);
     if (!exercise) return safeError(404, "exercise_not_found", "Beta exercise was not found.");
     return Response.json({ exercise }, { headers: { "cache-control": "no-store", pragma: "no-cache" } });
   }
