@@ -1,7 +1,9 @@
 import { env } from "cloudflare:test";
 import { getMigrations } from "better-auth/db/migration";
 import { describe, expect, it } from "vitest";
+import invitationQuotaMigration from "../../migrations/0003_invitation_quota.sql?raw";
 import { createAmethystAuth } from "../../src/auth/better-auth.ts";
+import { applySqlMigration } from "../support/sql-migration.ts";
 
 const TEST_SECRET = "amethyst-test-secret-is-at-least-32-characters";
 
@@ -112,6 +114,7 @@ describe("Amethyst Better Auth configuration", () => {
       },
     });
     await (await getMigrations(auth.options)).runMigrations();
+    await applySqlMigration(env.AUTH_DB!, invitationQuotaMigration);
 
     const signUp = (email: string, origin = "https://app.amethyst.test", clientIp = "192.0.2.10") =>
       auth.handler(
@@ -185,6 +188,28 @@ describe("Amethyst Better Auth configuration", () => {
     );
     expect(secondOrganization.status).toBe(403);
 
+    const hostileInvitation = await auth.handler(
+      new Request("https://amethyst.test/api/auth/organization/invite-member", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: cookie ?? "",
+          origin: "https://hostile.example",
+        },
+        body: JSON.stringify({
+          email: "blocked@amethyst.test",
+          role: "member",
+          organizationId: organizationBody.id,
+        }),
+      }),
+    );
+    expect(hostileInvitation.status).toBe(403);
+    expect(
+      await env.AUTH_DB!.prepare('SELECT count(*) AS count FROM "invitationQuota"').first<{
+        count: number;
+      }>(),
+    ).toEqual({ count: 0 });
+
     const invitation = await auth.handler(
       new Request("https://amethyst.test/api/auth/organization/invite-member", {
         method: "POST",
@@ -202,6 +227,12 @@ describe("Amethyst Better Auth configuration", () => {
     );
     expect(invitation.status).toBe(200);
     expect(invitations).toEqual([{ id: expect.any(String), email: "member@amethyst.test" }]);
+    expect(
+      await env
+        .AUTH_DB!.prepare('SELECT count(*) AS count FROM "invitationQuota" WHERE "organizationId" = ?')
+        .bind(organizationBody.id)
+        .first<{ count: number }>(),
+    ).toEqual({ count: 4 });
 
     const invitedMember = await signUp("member@amethyst.test", undefined, "192.0.2.14");
     expect(invitedMember.status).toBe(200);

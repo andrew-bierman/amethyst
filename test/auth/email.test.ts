@@ -20,6 +20,7 @@ describe("Better Auth email delivery", () => {
       email: "member@example.com",
       role: "member",
       organization: { id: "tenant-id", name: "Product Team", slug: "product-team" },
+      inviter: { user: { id: "admin-id" } },
     });
 
     expect(send).toHaveBeenNthCalledWith(

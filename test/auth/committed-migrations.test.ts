@@ -2,21 +2,14 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import initialAuthMigration from "../../migrations/0001_better_auth.sql?raw";
 import rateLimitMigration from "../../migrations/0002_better_auth_rate_limit.sql?raw";
+import invitationQuotaMigration from "../../migrations/0003_invitation_quota.sql?raw";
+import { applySqlMigration } from "../support/sql-migration.ts";
 
 describe("committed Better Auth migrations", () => {
   it("applies the initial schema and rate-limit upgrade to a blank D1 database", async () => {
-    const applyMigration = async (sql: string) => {
-      const statements = sql
-        .split("\n")
-        .filter((line) => !line.trimStart().startsWith("--"))
-        .join("\n")
-        .split(";")
-        .map((statement) => statement.trim())
-        .filter(Boolean);
-      await env.AUTH_DB!.batch(statements.map((statement) => env.AUTH_DB!.prepare(statement)));
-    };
-    await applyMigration(initialAuthMigration);
-    await applyMigration(rateLimitMigration);
+    await applySqlMigration(env.AUTH_DB!, initialAuthMigration);
+    await applySqlMigration(env.AUTH_DB!, rateLimitMigration);
+    await applySqlMigration(env.AUTH_DB!, invitationQuotaMigration);
 
     const tables = await env
       .AUTH_DB!.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -27,6 +20,7 @@ describe("committed Better Auth migrations", () => {
       expect.arrayContaining([
         "account",
         "invitation",
+        "invitationQuota",
         "member",
         "organization",
         "rateLimit",

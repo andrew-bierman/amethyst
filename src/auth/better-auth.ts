@@ -1,5 +1,6 @@
-import { betterAuth } from "better-auth";
+import { APIError, betterAuth } from "better-auth";
 import { organization } from "better-auth/plugins/organization";
+import { consumeInvitationQuota } from "./invitation-quota.ts";
 import { tenantAccessControl, tenantRoles } from "./permissions.ts";
 
 const BETTER_AUTH_SECRET_MIN_LENGTH = 32;
@@ -12,6 +13,9 @@ export interface OrganizationInvitation {
     id: string;
     name: string;
     slug: string;
+  };
+  inviter: {
+    user: { id: string };
   };
 }
 
@@ -90,6 +94,9 @@ export function createAmethystAuth(config: BetterAuthConfig) {
     rateLimit: {
       enabled: true,
       storage: "database",
+      customRules: {
+        "/organization/invite-member": { window: 60, max: 10 },
+      },
     },
     advanced: {
       ipAddress: {
@@ -127,6 +134,21 @@ export function createAmethystAuth(config: BetterAuthConfig) {
         allowUserToCreateOrganization: (user) => betaOwnerEmails.has(normalizeEmail(user.email)),
         organizationLimit: 1,
         requireEmailVerificationOnInvitation: true,
+        organizationHooks: {
+          beforeCreateInvitation: async ({ invitation }) => {
+            const allowed = await consumeInvitationQuota({
+              database: config.database,
+              organizationId: invitation.organizationId,
+              actorId: invitation.inviterId,
+            });
+            if (!allowed) {
+              throw new APIError("TOO_MANY_REQUESTS", {
+                code: "INVITATION_RATE_LIMITED",
+                message: "Too many organization invitations. Try again later.",
+              });
+            }
+          },
+        },
         ...(config.sendOrganizationInvitation
           ? { sendInvitationEmail: config.sendOrganizationInvitation }
           : {}),

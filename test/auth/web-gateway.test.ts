@@ -2,7 +2,9 @@ import { env } from "cloudflare:test";
 import { getMigrations } from "better-auth/db/migration";
 import { describe, expect, it } from "vitest";
 import { createHumanAuthGateway } from "../../apps/web/src/server/human-auth-gateway.server.ts";
+import invitationQuotaMigration from "../../migrations/0003_invitation_quota.sql?raw";
 import { createAmethystAuth } from "../../src/auth/better-auth.ts";
+import { applySqlMigration } from "../support/sql-migration.ts";
 
 const TEST_SECRET = "amethyst-web-gateway-test-secret-at-least-32-characters";
 const APP_ORIGIN = "https://app.amethyst.test";
@@ -25,6 +27,7 @@ describe("web Better Auth service gateway", () => {
       },
     });
     await (await getMigrations(auth.options)).runMigrations();
+    await applySqlMigration(env.AUTH_DB!, invitationQuotaMigration);
     const gateway = createHumanAuthGateway({
       apiOrigin: "https://api.amethyst.test",
       fetch: (request) => auth.handler(request),

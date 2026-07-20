@@ -1,5 +1,6 @@
 import { createAmethystAuth } from "./auth/better-auth.ts";
 import { createAuthEmailDelivery } from "./auth/email.ts";
+import { enforceInvitationResendQuota } from "./auth/invitation-quota.ts";
 import { getElysiaApi } from "./http/elysia.ts";
 import { handleApiRequest } from "./http/router.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
@@ -95,14 +96,21 @@ async function handleHumanAuthRequest(
       return safeError(503, "auth_unavailable", "Human authentication is not configured.");
     }
     const emailDelivery = createAuthEmailDelivery(env.EMAIL, env.AUTH_EMAIL_FROM, env.AMETHYST_APP_URL);
-    return createAmethystAuth({
+    const auth = createAmethystAuth({
       database: env.AUTH_DB,
       secret: env.BETTER_AUTH_SECRET,
       baseURL: baseURL.origin,
       applicationOrigin: env.AMETHYST_APP_URL,
       betaOwnerEmails,
       ...emailDelivery,
-    }).handler(boundedRequest);
+    });
+    const resendQuotaResponse = await enforceInvitationResendQuota({
+      request: boundedRequest,
+      database: env.AUTH_DB,
+      trustedOrigin: new URL(env.AMETHYST_APP_URL).origin,
+      getSession: (headers) => auth.api.getSession({ headers }),
+    });
+    return resendQuotaResponse ?? auth.handler(boundedRequest);
   } catch {
     return safeError(503, "auth_unavailable", "Human authentication is not configured.");
   }
