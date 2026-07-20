@@ -12,11 +12,22 @@ describe("Amethyst Better Auth configuration", () => {
     );
   });
 
+  it("rejects an application URL that is not an origin", () => {
+    expect(() =>
+      createAmethystAuth({
+        database: env.AUTH_DB!,
+        secret: TEST_SECRET,
+        applicationOrigin: "https://app.amethyst.test/untrusted-path",
+      }),
+    ).toThrow("must be an origin");
+  });
+
   it("generates and applies the D1 schema for users, sessions, and organizations", async () => {
     const auth = createAmethystAuth({
       database: env.AUTH_DB!,
       secret: TEST_SECRET,
       baseURL: "https://amethyst.test",
+      applicationOrigin: "https://app.amethyst.test",
     });
     const migrations = await getMigrations(auth.options);
     const sql = await migrations.compileMigrations();
@@ -53,6 +64,7 @@ describe("Amethyst Better Auth configuration", () => {
       database: env.AUTH_DB!,
       secret: TEST_SECRET,
       baseURL: "https://amethyst.test",
+      applicationOrigin: "https://app.amethyst.test",
       betaOwnerEmails: ["OWNER@amethyst.test"],
       sendVerificationEmail: async ({ user, url }) => {
         verificationMessages.push({ email: user.email, url });
@@ -63,14 +75,17 @@ describe("Amethyst Better Auth configuration", () => {
     });
     await (await getMigrations(auth.options)).runMigrations();
 
-    const signUp = (email: string) =>
+    const signUp = (email: string, origin = "https://app.amethyst.test") =>
       auth.handler(
         new Request("https://amethyst.test/api/auth/sign-up/email", {
           method: "POST",
-          headers: { "content-type": "application/json", origin: "https://amethyst.test" },
+          headers: { "content-type": "application/json", origin },
           body: JSON.stringify({ name: "Beta User", email, password: "correct-horse-battery-staple" }),
         }),
       );
+
+    const hostileOrigin = await signUp("owner@amethyst.test", "https://hostile.test");
+    expect(hostileOrigin.status).toBe(403);
 
     const outsider = await signUp("outsider@amethyst.test");
     expect(outsider.status).toBe(400);
@@ -85,7 +100,7 @@ describe("Amethyst Better Auth configuration", () => {
     const beforeVerification = await auth.handler(
       new Request("https://amethyst.test/api/auth/sign-in/email", {
         method: "POST",
-        headers: { "content-type": "application/json", origin: "https://amethyst.test" },
+        headers: { "content-type": "application/json", origin: "https://app.amethyst.test" },
         body: JSON.stringify({ email: "owner@amethyst.test", password: "correct-horse-battery-staple" }),
       }),
     );
@@ -97,7 +112,7 @@ describe("Amethyst Better Auth configuration", () => {
     const signIn = await auth.handler(
       new Request("https://amethyst.test/api/auth/sign-in/email", {
         method: "POST",
-        headers: { "content-type": "application/json", origin: "https://amethyst.test" },
+        headers: { "content-type": "application/json", origin: "https://app.amethyst.test" },
         body: JSON.stringify({ email: "owner@amethyst.test", password: "correct-horse-battery-staple" }),
       }),
     );
@@ -111,7 +126,7 @@ describe("Amethyst Better Auth configuration", () => {
         headers: {
           "content-type": "application/json",
           cookie: cookie ?? "",
-          origin: "https://amethyst.test",
+          origin: "https://app.amethyst.test",
         },
         body: JSON.stringify({ name: "Amethyst Beta", slug: "amethyst-beta" }),
       }),
@@ -119,13 +134,26 @@ describe("Amethyst Better Auth configuration", () => {
     expect(organization.status).toBe(200);
     const organizationBody = (await organization.json()) as { id: string };
 
+    const secondOrganization = await auth.handler(
+      new Request("https://amethyst.test/api/auth/organization/create", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: cookie ?? "",
+          origin: "https://app.amethyst.test",
+        },
+        body: JSON.stringify({ name: "Second Tenant", slug: "second-tenant" }),
+      }),
+    );
+    expect(secondOrganization.status).toBe(403);
+
     const invitation = await auth.handler(
       new Request("https://amethyst.test/api/auth/organization/invite-member", {
         method: "POST",
         headers: {
           "content-type": "application/json",
           cookie: cookie ?? "",
-          origin: "https://amethyst.test",
+          origin: "https://app.amethyst.test",
         },
         body: JSON.stringify({
           email: "member@amethyst.test",
@@ -146,7 +174,7 @@ describe("Amethyst Better Auth configuration", () => {
     const memberSignIn = await auth.handler(
       new Request("https://amethyst.test/api/auth/sign-in/email", {
         method: "POST",
-        headers: { "content-type": "application/json", origin: "https://amethyst.test" },
+        headers: { "content-type": "application/json", origin: "https://app.amethyst.test" },
         body: JSON.stringify({
           email: "member@amethyst.test",
           password: "correct-horse-battery-staple",
@@ -162,7 +190,7 @@ describe("Amethyst Better Auth configuration", () => {
         headers: {
           "content-type": "application/json",
           cookie: memberCookie ?? "",
-          origin: "https://amethyst.test",
+          origin: "https://app.amethyst.test",
         },
         body: JSON.stringify({ invitationId: invitations[0]!.id }),
       }),
@@ -175,7 +203,7 @@ describe("Amethyst Better Auth configuration", () => {
         headers: {
           "content-type": "application/json",
           cookie: memberCookie ?? "",
-          origin: "https://amethyst.test",
+          origin: "https://app.amethyst.test",
         },
         body: JSON.stringify({ name: "Unauthorized Tenant", slug: "unauthorized-tenant" }),
       }),
@@ -185,7 +213,7 @@ describe("Amethyst Better Auth configuration", () => {
     const signOut = await auth.handler(
       new Request("https://amethyst.test/api/auth/sign-out", {
         method: "POST",
-        headers: { cookie: memberCookie ?? "", origin: "https://amethyst.test" },
+        headers: { cookie: memberCookie ?? "", origin: "https://app.amethyst.test" },
       }),
     );
     expect(signOut.status).toBe(200);

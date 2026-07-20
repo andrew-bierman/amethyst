@@ -27,6 +27,8 @@ export interface BetterAuthConfig {
   database: D1Database;
   secret: string;
   baseURL?: string;
+  /** Public browser application origin permitted to call the auth API. */
+  applicationOrigin?: string;
   /** Emails allowed to bootstrap a tenant during the private beta. */
   betaOwnerEmails?: readonly string[];
   sendVerificationEmail?: (message: VerificationEmail) => Promise<void>;
@@ -35,6 +37,14 @@ export interface BetterAuthConfig {
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+function normalizeOrigin(origin: string): string {
+  const parsed = new URL(origin);
+  if (parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    throw new Error("Amethyst application URL must be an origin.");
+  }
+  return parsed.origin;
 }
 
 async function hasPendingInvitation(database: D1Database, email: string): Promise<boolean> {
@@ -71,11 +81,13 @@ export function createAmethystAuth(config: BetterAuthConfig) {
 
   const betaOwnerEmails = new Set((config.betaOwnerEmails ?? []).map(normalizeEmail));
   const emailAndPasswordEnabled = Boolean(config.sendVerificationEmail);
+  const applicationOrigin = config.applicationOrigin ? normalizeOrigin(config.applicationOrigin) : undefined;
 
   return betterAuth({
     database: config.database,
     secret: config.secret,
     baseURL: config.baseURL,
+    ...(applicationOrigin ? { trustedOrigins: [applicationOrigin] } : {}),
     emailAndPassword: {
       enabled: emailAndPasswordEnabled,
       requireEmailVerification: true,
@@ -104,6 +116,7 @@ export function createAmethystAuth(config: BetterAuthConfig) {
         ac: tenantAccessControl,
         roles: tenantRoles,
         allowUserToCreateOrganization: (user) => betaOwnerEmails.has(normalizeEmail(user.email)),
+        organizationLimit: 1,
         requireEmailVerificationOnInvitation: true,
         ...(config.sendOrganizationInvitation
           ? { sendInvitationEmail: config.sendOrganizationInvitation }

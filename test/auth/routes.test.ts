@@ -43,6 +43,26 @@ describe("Better Auth Worker routes", () => {
     });
   });
 
+  it.each(["EMAIL", "AUTH_EMAIL_FROM", "AMETHYST_APP_URL", "AUTH_BETA_OWNER_EMAILS"] as const)(
+    "fails closed when %s is absent from otherwise complete auth configuration",
+    async (field) => {
+      const response = await worker.fetch(
+        new Request("https://amethyst.test/api/auth/get-session"),
+        { ...env, [field]: undefined } as Env,
+        createExecutionContext(),
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: {
+          code: "auth_unavailable",
+          message: "Human authentication is not configured.",
+          retryable: false,
+        },
+      });
+    },
+  );
+
   it("rejects a callback base URL containing a path", async () => {
     const response = await worker.fetch(
       new Request("https://amethyst.test/api/auth/get-session"),

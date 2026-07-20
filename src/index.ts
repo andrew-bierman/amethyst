@@ -63,7 +63,18 @@ function safeError(status: number, code: string, message: string): Response {
 }
 
 function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> | Response {
-  if (!env.AUTH_DB || !env.BETTER_AUTH_SECRET?.trim() || !env.BETTER_AUTH_URL?.trim()) {
+  const betaOwnerEmails = env.AUTH_BETA_OWNER_EMAILS?.split(",")
+    .map((email) => email.trim())
+    .filter(Boolean);
+  if (
+    !env.AUTH_DB ||
+    !env.BETTER_AUTH_SECRET?.trim() ||
+    !env.BETTER_AUTH_URL?.trim() ||
+    !env.EMAIL ||
+    !env.AUTH_EMAIL_FROM?.trim() ||
+    !env.AMETHYST_APP_URL?.trim() ||
+    !betaOwnerEmails?.length
+  ) {
     return safeError(503, "auth_unavailable", "Human authentication is not configured.");
   }
 
@@ -72,16 +83,14 @@ function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> |
     if (baseURL.pathname !== "/" || baseURL.search || baseURL.hash) {
       return safeError(503, "auth_unavailable", "Human authentication is not configured.");
     }
-    const emailDelivery =
-      env.EMAIL && env.AUTH_EMAIL_FROM?.trim() && env.AMETHYST_APP_URL?.trim()
-        ? createAuthEmailDelivery(env.EMAIL, env.AUTH_EMAIL_FROM, env.AMETHYST_APP_URL)
-        : undefined;
+    const emailDelivery = createAuthEmailDelivery(env.EMAIL, env.AUTH_EMAIL_FROM, env.AMETHYST_APP_URL);
     return createAmethystAuth({
       database: env.AUTH_DB,
       secret: env.BETTER_AUTH_SECRET,
       baseURL: baseURL.origin,
-      betaOwnerEmails: env.AUTH_BETA_OWNER_EMAILS?.split(","),
-      ...(emailDelivery ?? {}),
+      applicationOrigin: env.AMETHYST_APP_URL,
+      betaOwnerEmails,
+      ...emailDelivery,
     }).handler(request);
   } catch {
     return safeError(503, "auth_unavailable", "Human authentication is not configured.");
