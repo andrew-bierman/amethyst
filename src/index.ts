@@ -6,7 +6,7 @@ import { handleApiRequest } from "./http/router.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
 import { AmethystMcpServer } from "./mcp/server.ts";
 import { REGISTRY_NAME } from "./mcp/tools/shared.ts";
-import { observeRequest } from "./observability.ts";
+import { observeRequest, REQUEST_ID_HEADER } from "./observability.ts";
 import { timingSafeEqual } from "./shared/timing-safe-equal.ts";
 import type { Env } from "./types.ts";
 
@@ -223,11 +223,12 @@ async function handleCredentialMutation(
 }
 
 async function handleRequest(
-  request: Request,
+  inputRequest: Request,
   env: Env,
   ctx: ExecutionContext,
   requestId: string,
 ): Promise<Response> {
+  const request = inputRequest;
   const url = new URL(request.url);
   const configuration = validateConfiguration(env);
 
@@ -304,14 +305,17 @@ async function handleRequest(
   }
 
   if (url.pathname === "/api/v1" || url.pathname.startsWith("/api/v1/")) {
-    if (request.method === "OPTIONS") return (await handleApiRequest(request, env))!;
+    const headers = new Headers(request.headers);
+    headers.set(REQUEST_ID_HEADER, requestId);
+    const restRequest = new Request(request, { headers });
+    if (request.method === "OPTIONS") return (await handleApiRequest(restRequest, env))!;
     // A WebSocket upgrade response uses status 101, which the Elysia web
     // response mapper intentionally does not reconstruct. Keep the upgrade
     // transport on the same authenticated application adapter directly.
     if (/^\/api\/v1\/documents\/[^/]+\/events\/stream$/.test(url.pathname)) {
-      return (await handleApiRequest(request, env))!;
+      return (await handleApiRequest(restRequest, env))!;
     }
-    return getElysiaApi(env).handle(request);
+    return getElysiaApi(env).handle(restRequest);
   }
 
   if (url.pathname === "/mcp") {
@@ -332,7 +336,6 @@ async function handleRequest(
     (ctx as ExecutionContext & { props?: Record<string, unknown> }).props = {
       callerAgentId: auth.callerAgentId,
       tenantId: auth.tenantId,
-      requestId,
     };
 
     return mcpHandler.fetch(request, env, ctx);

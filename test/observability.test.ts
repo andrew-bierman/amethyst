@@ -3,6 +3,37 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { observeRequest, REQUEST_ID_HEADER, type RequestCompletedEvent } from "../src/observability.ts";
 
+let sequence = 0;
+
+async function credentials() {
+  sequence += 1;
+  const agentId = `observability-agent-${sequence}`;
+  const minted = await env.REGISTRY_DO.getByName("global").mintApiKey(agentId, "test", "observability test");
+  if (!minted.ok || !minted.apiKey) throw new Error("mint failed");
+  return { agentId, apiKey: minted.apiKey };
+}
+
+async function api(
+  auth: Awaited<ReturnType<typeof credentials>>,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("x-amethyst-agent-id", auth.agentId);
+  headers.set("authorization", `Bearer ${auth.apiKey}`);
+  if (init.body) headers.set("content-type", "application/json");
+  return worker.fetch(
+    new Request(`https://worker.example/api/v1${path}`, { ...init, headers }),
+    env,
+    createExecutionContext(),
+  );
+}
+
+async function data<T>(response: Response): Promise<T> {
+  expect(response.ok).toBe(true);
+  return ((await response.json()) as { data: T }).data;
+}
+
 describe("request observability", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -114,5 +145,87 @@ describe("request observability", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get(REQUEST_ID_HEADER)).toMatch(/^[0-9a-f-]{36}$/);
     expect(await response.json()).toEqual({ status: "ok" });
+  });
+
+  it("correlates a REST update across adapter, coordinator, and section without content", async () => {
+    const auth = await credentials();
+    const document = await data<{ docId: string }>(
+      await api(auth, "/documents", {
+        method: "POST",
+        body: JSON.stringify({ title: "Private title", operationId: `trace-${sequence}` }),
+      }),
+    );
+    const section = await data<{ sectionId: string }>(
+      await api(auth, `/documents/${document.docId}/sections`, {
+        method: "POST",
+        body: JSON.stringify({ title: "Private section" }),
+      }),
+    );
+    const baseline = await data<{ baseVersion: string }>(
+      await api(auth, `/documents/${document.docId}/sections/${section.sectionId}`),
+    );
+
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const response = await api(auth, `/documents/${document.docId}/sections/${section.sectionId}`, {
+      method: "PUT",
+      headers: { "x-amethyst-request-id": "caller-controlled" },
+      body: JSON.stringify({ markdown: "Never log this Markdown", baseVersion: baseline.baseVersion }),
+    });
+    expect(response.status).toBe(200);
+
+    const requestId = response.headers.get(REQUEST_ID_HEADER);
+    expect(requestId).not.toBe("caller-controlled");
+    const events = info.mock.calls.map(([event]) => event as Record<string, unknown>);
+    expect(events).toHaveLength(3);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: "http.request.completed", requestId, outcome: "success" }),
+        expect.objectContaining({
+          event: "operation.completed",
+          requestId,
+          layer: "coordinator",
+          operation: "section.update",
+          outcome: "success",
+        }),
+        expect.objectContaining({
+          event: "operation.completed",
+          requestId,
+          layer: "section",
+          operation: "section.update",
+          outcome: "success",
+        }),
+      ]),
+    );
+    expect(JSON.stringify(events)).not.toMatch(
+      /Private title|Private section|Never log this Markdown|observability-agent/i,
+    );
+
+    info.mockClear();
+    const conflict = await api(auth, `/documents/${document.docId}/sections/${section.sectionId}`, {
+      method: "PUT",
+      body: JSON.stringify({ markdown: "Conflicting private Markdown", baseVersion: baseline.baseVersion }),
+    });
+    const conflictBody = (await conflict.json()) as { data: { status: string } };
+    expect(conflictBody.data.status).toBe("conflict");
+    const conflictRequestId = conflict.headers.get(REQUEST_ID_HEADER);
+    const conflictEvents = info.mock.calls.map(([event]) => event as Record<string, unknown>);
+    expect(conflictEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ event: "http.request.completed", requestId: conflictRequestId }),
+        expect.objectContaining({
+          event: "operation.completed",
+          requestId: conflictRequestId,
+          layer: "coordinator",
+          outcome: "conflict",
+        }),
+        expect.objectContaining({
+          event: "operation.completed",
+          requestId: conflictRequestId,
+          layer: "section",
+          outcome: "conflict",
+        }),
+      ]),
+    );
+    expect(JSON.stringify(conflictEvents)).not.toContain("Conflicting private Markdown");
   });
 });

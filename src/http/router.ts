@@ -4,6 +4,7 @@ import { resolveHumanSession } from "../auth/human-session.ts";
 import type { CallerContext } from "../contracts/operations.ts";
 import { exchangeBrowserInviteInputSchema } from "../contracts/operations.ts";
 import { authenticateRequest } from "../mcp/auth.ts";
+import { REQUEST_ID_HEADER } from "../observability.ts";
 import type { Env } from "../types.ts";
 
 type RouteResult = { status?: number; value?: unknown; headers?: HeadersInit };
@@ -104,6 +105,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     return exchangeInvite(request, url, env);
   }
   const cookieToken = readCookie(request.headers.get("cookie"), SESSION_COOKIE);
+  const requestId = request.headers.get(REQUEST_ID_HEADER) ?? undefined;
   let caller: CallerContext;
   if (cookieToken) {
     const mutation = !["GET", "HEAD", "OPTIONS"].includes(request.method);
@@ -122,6 +124,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       authentication: "browser-session",
       sessionId: session.sessionId,
       documentScope: session.docId,
+      requestId,
     };
     if (url.pathname === `${API_PREFIX}/browser/session/logout` && request.method === "POST") {
       await env.REGISTRY_DO.getByName("global").revokeBrowserSession(cookieToken, env.AMETHYST_ENV);
@@ -140,11 +143,11 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       return jsonError(403, "tenant_required", "An active organization membership is required.");
     }
     if (humanSession.kind === "active") {
-      caller = humanSession.caller;
+      caller = { ...humanSession.caller, requestId };
     } else {
       const auth = await authenticateRequest(request, env);
       if (!auth.ok) return jsonError(401, "unauthorized", "Valid API credentials are required.");
-      caller = apiKeyCaller(auth.callerAgentId, auth.tenantId);
+      caller = apiKeyCaller(auth.callerAgentId, auth.tenantId, requestId);
     }
   }
   const app = new AmethystApplication(env);

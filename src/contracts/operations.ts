@@ -59,6 +59,8 @@ export interface CallerContext {
   tenantRole?: TenantRole;
   /** Browser sessions are capability credentials for exactly one document. */
   documentScope?: string;
+  /** Server-generated request correlation metadata; never accepted from public input. */
+  requestId?: string;
 }
 
 export { tenantIdSchema };

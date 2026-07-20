@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { LEGACY_TENANT_ID, type TenantId } from "../auth/tenant.ts";
 import { type DocumentCapability, type DocumentRole, roleHasCapability } from "../contracts/operations.ts";
+import { observeOperation } from "../observability.ts";
 import { bytesToBase64Url } from "../shared/base64.ts";
 import type { Env } from "../types.ts";
 import type { SectionSnapshot, SectionUpdateResult } from "./section-do.ts";
@@ -859,21 +860,35 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     newMarkdown: string,
     baseVersion: string,
     callerAgentId: string,
+    requestId?: string,
   ): Promise<SectionUpdateResult> {
-    const state = await this.#getState();
-    this.#assertCapability(state, callerAgentId, "section:edit");
-    this.#assertSectionExists(state, sectionId);
+    return observeOperation(
+      requestId,
+      "coordinator",
+      "section.update",
+      async () => {
+        const state = await this.#getState();
+        this.#assertCapability(state, callerAgentId, "section:edit");
+        this.#assertSectionExists(state, sectionId);
 
-    const stub = this.env.SECTION_DO.getByName(sectionDoName(this.#docId(), sectionId));
-    const snapshot = await stub.updateMarkdown(newMarkdown, baseVersion, {
-      docId: this.#docId(),
-      sectionId,
-      actorId: callerAgentId,
-    });
+        const stub = this.env.SECTION_DO.getByName(sectionDoName(this.#docId(), sectionId));
+        const snapshot = await stub.updateMarkdown(
+          newMarkdown,
+          baseVersion,
+          {
+            docId: this.#docId(),
+            sectionId,
+            actorId: callerAgentId,
+          },
+          requestId,
+        );
 
-    await this.#recordActivity(state, callerAgentId, sectionId);
+        await this.#recordActivity(state, callerAgentId, sectionId);
 
-    return snapshot;
+        return snapshot;
+      },
+      (result) => (result.status === "conflict" ? "conflict" : "success"),
+    );
   }
 
   /** Idempotent SectionDO outbox consumer; this DO remains the sole global cursor allocator. */

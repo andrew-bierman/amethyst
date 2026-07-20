@@ -13,6 +13,7 @@ import {
   type SectionDoc,
 } from "../crdt/section-doc.ts";
 import { type BaseVersion, isAtLeastAsRecentAs } from "../crdt/state-vector.ts";
+import { observeOperation } from "../observability.ts";
 import { base64ToBytes, bytesToBase64 } from "../shared/base64.ts";
 import type { Env } from "../types.ts";
 
@@ -315,6 +316,21 @@ export class SectionDurableObject extends DurableObject<Env> {
    * snapshot.
    */
   async updateMarkdown(
+    newMarkdown: string,
+    baseVersion: string,
+    publication?: { docId: string; sectionId: string; actorId: string },
+    requestId?: string,
+  ): Promise<SectionUpdateResult> {
+    return observeOperation(
+      requestId,
+      "section",
+      "section.update",
+      () => this.#updateMarkdown(newMarkdown, baseVersion, publication),
+      (result) => (result.status === "conflict" ? "conflict" : "success"),
+    );
+  }
+
+  async #updateMarkdown(
     newMarkdown: string,
     baseVersion: string,
     publication?: { docId: string; sectionId: string; actorId: string },

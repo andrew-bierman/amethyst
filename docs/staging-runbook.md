@@ -57,10 +57,11 @@ In Cloudflare Workers Logs for `amethyst-staging`, filter the release window to 
 
 1. Group by `surface`, `route`, `status`, `outcome`, and `errorCategory`; confirm the health, operator, MCP, REST, and auth surfaces exercised by the release are present.
 2. Filter one smoke response's `requestId`; confirm exactly one completion event has the expected method, normalized route, status, environment, and non-negative `latencyMs`.
-3. Filter `outcome = server_error`; investigate every event before accepting the release. A rehearsed `service_unavailable` response is expected only inside its recorded kill-switch window.
-4. Inspect the event field set and sampled serialized values. Reject the release if logs contain raw paths, query strings, headers, cookies, keys, tenant/principal/document/section identifiers, Markdown, or exception messages.
+3. For a REST section update, filter the response's `requestId`; confirm one `operation.completed` event from `layer = coordinator`, one from `layer = section`, and the edge completion event. Confirm applied updates use `outcome = success` and the conflict rehearsal uses `outcome = conflict` at both operation layers. MCP remains edge-correlated only because Agents SDK session props are durable and cannot safely carry per-request metadata.
+4. Filter `outcome = server_error`; investigate every event before accepting the release. A rehearsed `service_unavailable` response is expected only inside its recorded kill-switch window.
+5. Inspect the event field set and sampled serialized values. Reject the release if logs contain raw paths, query strings, headers, cookies, keys, tenant/principal/document/section identifiers, Markdown, or exception messages.
 
-Attach screenshots or exported aggregate results, the redacted correlated request ID, query filters, UTC window, and deployed version ID to the release record. These request-completion events prove edge behavior only; coordinator/section hop correlation and product activation/reconciliation events require their own evidence before U7 is complete.
+Attach screenshots or exported aggregate results, the redacted correlated request ID, query filters, UTC window, and deployed version ID to the release record. Product activation and reconciliation lifecycle events still require their own evidence before U7 is complete.
 
 ## Rollback
 

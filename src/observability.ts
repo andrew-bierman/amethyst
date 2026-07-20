@@ -28,6 +28,16 @@ export interface RequestCompletedEvent {
   latencyMs: number;
 }
 
+export interface OperationCompletedEvent {
+  schemaVersion: 1;
+  event: "operation.completed";
+  requestId: string;
+  layer: "coordinator" | "section";
+  operation: "section.update";
+  outcome: "success" | "conflict" | "error";
+  latencyMs: number;
+}
+
 function classifyRoute(pathname: string): Pick<RequestCompletedEvent, "surface" | "route"> {
   if (pathname === "/") return { surface: "health", route: "/" };
   if (pathname === "/mcp") return { surface: "mcp", route: "/mcp" };
@@ -65,11 +75,46 @@ function normalizedMethod(method: string): string {
   return STANDARD_METHODS.has(method) ? method : "OTHER";
 }
 
-function logCompletion(event: RequestCompletedEvent): void {
+function logCompletion(event: RequestCompletedEvent | OperationCompletedEvent): void {
   try {
     console.info(event);
   } catch {
     // Telemetry must never change request behavior.
+  }
+}
+
+export async function observeOperation<T>(
+  requestId: string | undefined,
+  layer: OperationCompletedEvent["layer"],
+  operation: OperationCompletedEvent["operation"],
+  handle: () => Promise<T>,
+  classifyOutcome?: (result: T) => OperationCompletedEvent["outcome"],
+): Promise<T> {
+  if (!requestId) return handle();
+  const startedAt = performance.now();
+  try {
+    const result = await handle();
+    logCompletion({
+      schemaVersion: 1,
+      event: "operation.completed",
+      requestId,
+      layer,
+      operation,
+      outcome: classifyOutcome?.(result) ?? "success",
+      latencyMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    });
+    return result;
+  } catch (error) {
+    logCompletion({
+      schemaVersion: 1,
+      event: "operation.completed",
+      requestId,
+      layer,
+      operation,
+      outcome: "error",
+      latencyMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    });
+    throw error;
   }
 }
 

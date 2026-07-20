@@ -277,6 +277,7 @@ export class AmethystApplication {
         markdown,
         baseVersion,
         caller.principalId,
+        caller.requestId,
       );
       return result;
     });
@@ -353,8 +354,12 @@ export class AmethystApplication {
   }
 }
 
-export function apiKeyCaller(principalId: string, tenantId: TenantId = LEGACY_TENANT_ID): CallerContext {
-  return { tenantId, principalId, authentication: "api-key" };
+export function apiKeyCaller(
+  principalId: string,
+  tenantId: TenantId = LEGACY_TENANT_ID,
+  requestId?: string,
+): CallerContext {
+  return { tenantId, principalId, authentication: "api-key", requestId };
 }
 
 export async function deterministicDocumentId(
