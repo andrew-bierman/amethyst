@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { exchangeInviteFn } from "../functions/amethyst.functions";
@@ -18,6 +18,12 @@ function Welcome() {
         Humans and agents together.
       </h1>
       <p className="lede">Open a document invitation to collaborate in portable Markdown.</p>
+      <nav className="welcome-auth" aria-label="Account">
+        <Link to="/sign-in" search={{ returnTo: "/organizations" }}>
+          Sign in
+        </Link>
+        <Link to="/sign-up">Create invited account</Link>
+      </nav>
       <form
         className="invite"
         onSubmit={async (event) => {

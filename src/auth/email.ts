@@ -24,12 +24,13 @@ export function createAuthEmailDelivery(email: SendEmail, from: string, applicat
 
   return {
     async sendVerificationEmail(message: VerificationEmail): Promise<void> {
+      const verificationUrl = `${appOrigin}/verify-email?token=${encodeURIComponent(message.token)}`;
       await email.send({
         to: message.user.email,
         from: { email: sender, name: "Amethyst" },
         subject: "Verify your Amethyst email",
-        text: `Verify your email to finish joining Amethyst:\n\n${message.url}\n\nIf you did not request this, you can ignore this message.`,
-        html: `<p>Verify your email to finish joining Amethyst.</p><p><a href="${escapeHtml(message.url)}">Verify email</a></p><p>If you did not request this, you can ignore this message.</p>`,
+        text: `Verify your email to finish joining Amethyst:\n\n${verificationUrl}\n\nIf you did not request this, you can ignore this message.`,
+        html: `<p>Verify your email to finish joining Amethyst.</p><p><a href="${escapeHtml(verificationUrl)}">Verify email</a></p><p>If you did not request this, you can ignore this message.</p>`,
       });
     },
 

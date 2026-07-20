@@ -28,8 +28,8 @@ describe("Better Auth email delivery", () => {
         to: "owner@example.com",
         from: { email: "auth@amethyst.example", name: "Amethyst" },
         subject: "Verify your Amethyst email",
-        text: expect.stringContaining("https://api.amethyst.example/api/auth/verify-email"),
-        html: expect.stringContaining("https://api.amethyst.example/api/auth/verify-email"),
+        text: expect.stringContaining("https://app.amethyst.example/verify-email?token=verification-token"),
+        html: expect.stringContaining("https://app.amethyst.example/verify-email?token=verification-token"),
       }),
     );
     expect(send).toHaveBeenNthCalledWith(
