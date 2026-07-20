@@ -1,8 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { verifyEmailFn } from "../functions/human-auth.functions";
 import { safeReturnTo } from "../features/auth/input";
+import { verifyEmailFn } from "../functions/human-auth.functions";
 
 export const Route = createFileRoute("/verify-email")({
   validateSearch: (search: Record<string, unknown>) => ({

@@ -55,7 +55,10 @@ function AcceptInvitation() {
           <Link to="/sign-in" search={{ returnTo }}>
             Sign in first
           </Link>{" "}
-          · <Link to="/sign-up" search={{ returnTo }}>Create invited account</Link>
+          ·{" "}
+          <Link to="/sign-up" search={{ returnTo }}>
+            Create invited account
+          </Link>
         </p>
       </section>
     </main>

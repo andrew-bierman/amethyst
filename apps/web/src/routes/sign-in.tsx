@@ -1,8 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { signInFn } from "../functions/human-auth.functions";
 import { safeReturnTo } from "../features/auth/input";
+import { signInFn } from "../functions/human-auth.functions";
 
 export const Route = createFileRoute("/sign-in")({
   validateSearch: (search: Record<string, unknown>) => ({ returnTo: safeReturnTo(search.returnTo) }),
@@ -69,7 +69,10 @@ function SignIn() {
           </button>
         </form>
         <p className="auth-switch">
-          Invited or joining the beta? <Link to="/sign-up" search={{ returnTo }}>Create an account</Link>
+          Invited or joining the beta?{" "}
+          <Link to="/sign-up" search={{ returnTo }}>
+            Create an account
+          </Link>
         </p>
       </section>
     </main>

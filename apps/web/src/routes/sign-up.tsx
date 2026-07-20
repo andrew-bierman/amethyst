@@ -1,8 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
-import { signUpFn } from "../functions/human-auth.functions";
 import { safeReturnTo } from "../features/auth/input";
+import { signUpFn } from "../functions/human-auth.functions";
 
 export const Route = createFileRoute("/sign-up")({
   validateSearch: (search: Record<string, unknown>) => ({ returnTo: safeReturnTo(search.returnTo) }),

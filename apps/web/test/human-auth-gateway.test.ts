@@ -118,16 +118,13 @@ describe("human auth gateway", () => {
       requestContext: {},
     });
 
-    expect(result.setCookies).toEqual([
-      "__Secure-better-auth.session_token=session; Path=/; HttpOnly",
-    ]);
+    expect(result.setCookies).toEqual(["__Secure-better-auth.session_token=session; Path=/; HttpOnly"]);
   });
 
   it("sanitizes malformed successful JSON responses", async () => {
     const gateway = createHumanAuthGateway({
       apiOrigin: "https://api.amethyst.internal",
-      fetch: async () =>
-        new Response("not-json", { headers: { "content-type": "application/json" } }),
+      fetch: async () => new Response("not-json", { headers: { "content-type": "application/json" } }),
     });
 
     await expect(

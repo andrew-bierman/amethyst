@@ -18,9 +18,9 @@ describe("committed Better Auth migrations", () => {
     await applyMigration(initialAuthMigration);
     await applyMigration(rateLimitMigration);
 
-    const tables = await env.AUTH_DB!.prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-    ).all<{ name: string }>();
+    const tables = await env
+      .AUTH_DB!.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all<{ name: string }>();
     const names = tables.results.map(({ name }) => name);
 
     expect(names).toEqual(
@@ -36,9 +36,8 @@ describe("committed Better Auth migrations", () => {
       ]),
     );
     await expect(
-      env.AUTH_DB!.prepare(
-        'INSERT INTO "rateLimit" ("id", "key", "count", "lastRequest") VALUES (?, ?, ?, ?)',
-      )
+      env
+        .AUTH_DB!.prepare('INSERT INTO "rateLimit" ("id", "key", "count", "lastRequest") VALUES (?, ?, ?, ?)')
         .bind("rate-1", "signin:203.0.113.1", 1, Date.now())
         .run(),
     ).resolves.toMatchObject({ success: true });

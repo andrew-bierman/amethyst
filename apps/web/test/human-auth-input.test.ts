@@ -16,9 +16,7 @@ describe("human auth input", () => {
 
 describe("safeReturnTo", () => {
   it("preserves an invitation continuation", () => {
-    expect(safeReturnTo("/accept-invitation?id=invite_123")).toBe(
-      "/accept-invitation?id=invite_123",
-    );
+    expect(safeReturnTo("/accept-invitation?id=invite_123")).toBe("/accept-invitation?id=invite_123");
   });
 
   it.each(["https://evil.test", "//evil.test", "/\\evil", undefined])(
