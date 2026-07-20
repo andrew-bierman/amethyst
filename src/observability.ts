@@ -38,6 +38,15 @@ export interface OperationCompletedEvent {
   latencyMs: number;
 }
 
+export interface ReconciliationLifecycleEvent {
+  schemaVersion: 1;
+  event: "reconciliation.lifecycle";
+  component: "section_content_publication";
+  outcome: "delivered" | "retry_scheduled" | "discarded_wrong_route" | "resync_required";
+  attempts: number;
+  retryDelayMs?: number;
+}
+
 function classifyRoute(pathname: string): Pick<RequestCompletedEvent, "surface" | "route"> {
   if (pathname === "/") return { surface: "health", route: "/" };
   if (pathname === "/mcp") return { surface: "mcp", route: "/mcp" };
@@ -75,12 +84,29 @@ function normalizedMethod(method: string): string {
   return STANDARD_METHODS.has(method) ? method : "OTHER";
 }
 
-function logCompletion(event: RequestCompletedEvent | OperationCompletedEvent): void {
+function logCompletion(
+  event: RequestCompletedEvent | OperationCompletedEvent | ReconciliationLifecycleEvent,
+): void {
   try {
     console.info(event);
   } catch {
     // Telemetry must never change request behavior.
   }
+}
+
+export function logReconciliationLifecycle(
+  outcome: ReconciliationLifecycleEvent["outcome"],
+  attempts: number,
+  retryDelayMs?: number,
+): void {
+  logCompletion({
+    schemaVersion: 1,
+    event: "reconciliation.lifecycle",
+    component: "section_content_publication",
+    outcome,
+    attempts,
+    ...(retryDelayMs === undefined ? {} : { retryDelayMs }),
+  });
 }
 
 export async function observeOperation<T>(

@@ -13,7 +13,7 @@ import {
   type SectionDoc,
 } from "../crdt/section-doc.ts";
 import { type BaseVersion, isAtLeastAsRecentAs } from "../crdt/state-vector.ts";
-import { observeOperation } from "../observability.ts";
+import { logReconciliationLifecycle, observeOperation } from "../observability.ts";
 import { base64ToBytes, bytesToBase64 } from "../shared/base64.ts";
 import type { Env } from "../types.ts";
 
@@ -420,6 +420,7 @@ export class SectionDurableObject extends DurableObject<Env> {
           if (terminal) {
             this.#contentOutbox.shift();
             await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+            logReconciliationLifecycle("discarded_wrong_route", event.attempts);
             continue;
           }
           try {
@@ -437,18 +438,22 @@ export class SectionDurableObject extends DurableObject<Env> {
             await this.ctx.storage.put(CONTENT_DEAD_LETTER_KEY, dead.slice(-100));
             this.#contentOutbox.shift();
             await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+            logReconciliationLifecycle("resync_required", event.attempts);
             continue;
           } catch {
             // Retry until the coordinator durably acknowledges the discard.
           }
         }
-        event.nextAttemptAt = now + Math.min(60_000, 1_000 * 2 ** (event.attempts - 1));
+        const retryDelayMs = Math.min(60_000, 1_000 * 2 ** (event.attempts - 1));
+        event.nextAttemptAt = now + retryDelayMs;
         await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
         await this.ctx.storage.setAlarm(event.nextAttemptAt);
+        logReconciliationLifecycle("retry_scheduled", event.attempts, retryDelayMs);
         return;
       }
       this.#contentOutbox.shift();
       await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
+      logReconciliationLifecycle("delivered", event.attempts ?? 0);
     }
   }
 

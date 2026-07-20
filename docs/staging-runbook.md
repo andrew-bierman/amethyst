@@ -59,9 +59,10 @@ In Cloudflare Workers Logs for `amethyst-staging`, filter the release window to 
 2. Filter one smoke response's `requestId`; confirm exactly one completion event has the expected method, normalized route, status, environment, and non-negative `latencyMs`.
 3. For a REST section update, filter the response's `requestId`; confirm one `operation.completed` event from `layer = coordinator`, one from `layer = section`, and the edge completion event. Confirm applied updates use `outcome = success` and the conflict rehearsal uses `outcome = conflict` at both operation layers. MCP remains edge-correlated only because Agents SDK session props are durable and cannot safely carry per-request metadata.
 4. Filter `outcome = server_error`; investigate every event before accepting the release. A rehearsed `service_unavailable` response is expected only inside its recorded kill-switch window.
-5. Inspect the event field set and sampled serialized values. Reject the release if logs contain raw paths, query strings, headers, cookies, keys, tenant/principal/document/section identifiers, Markdown, or exception messages.
+5. Filter `event = reconciliation.lifecycle` and group by `outcome`. Routine section publication must produce `delivered`; `retry_scheduled`, `discarded_wrong_route`, or `resync_required` require investigation and a documented recovery result. These events intentionally contain no document, section, actor, version, or content identifiers.
+6. Inspect the event field set and sampled serialized values. Reject the release if logs contain raw paths, query strings, headers, cookies, keys, tenant/principal/document/section identifiers, Markdown, or exception messages.
 
-Attach screenshots or exported aggregate results, the redacted correlated request ID, query filters, UTC window, and deployed version ID to the release record. Product activation and reconciliation lifecycle events still require their own evidence before U7 is complete.
+Attach screenshots or exported aggregate results, the redacted correlated request ID, query filters, UTC window, and deployed version ID to the release record. Product activation still requires its own evidence before U7 is complete; the facilitator ledger remains authoritative because ordinary traffic cannot prove exercise identity, distinct-participant activation, or absence of operator intervention.
 
 ## Rollback
 

@@ -5,7 +5,7 @@ import {
   runInDurableObject,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DocumentEvent } from "../../src/durable-objects/document-coordinator-do.ts";
 import { CONTENT_OUTBOX_KEY, CONTENT_SEQUENCE_KEY } from "../../src/durable-objects/section-do.ts";
 import { sectionDoName } from "../../src/durable-objects/section-routing.ts";
@@ -84,7 +84,17 @@ describe("document realtime protocol", () => {
     });
 
     await evictDurableObject(sectionStub);
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
     expect(await runDurableObjectAlarm(sectionStub)).toBe(true);
+    expect(info).toHaveBeenCalledWith({
+      schemaVersion: 1,
+      event: "reconciliation.lifecycle",
+      component: "section_content_publication",
+      outcome: "delivered",
+      attempts: 0,
+    });
+    expect(JSON.stringify(info.mock.calls)).not.toMatch(/owner|outbox-|sectionId|docId|baseVersion/i);
+    info.mockRestore();
     await coordinator.publishSectionContentEvent(pending);
     const replay = await coordinator.readDocumentEvents(0, "owner");
     if (replay.status !== "events") throw new Error("expected replay");
