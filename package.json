@@ -19,6 +19,7 @@
     "sdk:check": "bun run scripts/check-sdk-generated.mjs && bun run --cwd packages/sdk typecheck",
     "sdk:build": "bun run --cwd packages/sdk build",
     "sdk:consumer-smoke": "bun run scripts/sdk-consumer-smoke.mjs",
+    "staging:config": "bun run scripts/render-staging-wrangler.mjs",
     "web:dev": "bun run --cwd apps/web dev",
     "web:build": "bun run sdk:build && bun run --cwd apps/web build",
     "web:typecheck": "bun run --cwd apps/web typecheck",
@@ -47,6 +48,7 @@
     "@cloudflare/workers-types": "^5.20260718.1",
     "@types/markdown-it": "14.1.2",
     "@vitest/coverage-istanbul": "4.1.10",
+    "json5": "2.2.3",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10",
     "wrangler": "^4.112.0"

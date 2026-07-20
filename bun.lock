@@ -25,6 +25,7 @@
         "@cloudflare/workers-types": "^5.20260718.1",
         "@types/markdown-it": "14.1.2",
         "@vitest/coverage-istanbul": "4.1.10",
+        "json5": "2.2.3",
         "typescript": "^7.0.2",
         "vitest": "^4.1.10",
         "wrangler": "^4.112.0",

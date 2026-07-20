@@ -5,29 +5,35 @@ This runbook deliberately does not name or infer a Cloudflare account. Amethyst 
 ## One-time account setup
 
 1. Create a protected GitHub `staging` environment and require approval for deployments.
-2. Set `CLOUDFLARE_ACCOUNT_ID` to the explicitly selected account and `CLOUDFLARE_API_TOKEN` to a least-privilege Workers deployment token in that environment.
-3. Authenticate Wrangler against that same account and provision the required Worker secret:
+2. Create the D1 database in that account and retain the returned UUID:
 
    ```sh
-   CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler secret put ADMIN_SECRET --env staging
+   CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler d1 create amethyst-auth-staging
    ```
 
-4. Confirm `bunx wrangler whoami` reports the selected account before any first deployment. Stop if the account name or ID differs from the deployment record.
+3. Configure these protected GitHub environment variables: `CLOUDFLARE_ACCOUNT_ID`, `AMETHYST_D1_DATABASE_ID`, `AMETHYST_D1_DATABASE_NAME` (`amethyst-auth-staging`), `BETTER_AUTH_URL`, `AUTH_EMAIL_FROM`, `AMETHYST_APP_URL`, and `AUTH_BETA_OWNER_EMAILS`.
+4. Configure these protected GitHub environment secrets: a least-privilege `CLOUDFLARE_API_TOKEN`, independent high-entropy `ADMIN_SECRET` and `BETTER_AUTH_SECRET` values, with the latter at least 32 characters.
+5. Confirm `bunx wrangler whoami` reports the selected account before any first deployment. Stop if the account name or ID differs from the deployment record.
 
-`wrangler.jsonc` declares `ADMIN_SECRET` as required, so current Wrangler releases reject development or deployment when it is absent. Raw operator, API, invite, browser-session, and CSRF secrets must never enter CI output or a deployment record.
+`wrangler.jsonc` declares both Worker secrets as required. The deployment workflow renders the account-specific D1 binding into an ignored, runner-ephemeral configuration, applies committed migrations before code deployment, and provisions secrets without writing their values to the repository. Raw operator, API, invite, browser-session, and CSRF secrets must never enter CI output or a deployment record.
 
 ## Release procedure
 
-From a clean checkout of the candidate revision:
+Run the `Deploy staging` workflow manually against the candidate revision. The protected `staging` environment supplies the explicit account, D1 UUID, public auth configuration, and secrets. The workflow runs the full quality gate, renders configuration, applies D1 migrations, provisions secrets, deploys the API first, then builds and deploys the web Worker.
+
+For an operator-run release from a clean checkout, export the same protected values and render the ignored configuration beside `wrangler.jsonc` so relative source and migration paths remain valid:
 
 ```sh
 bun install --frozen-lockfile
 bun run check
-CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler deploy --env staging
-CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler deployments list --env staging
+bun run staging:config .wrangler.staging.generated.json
+bunx wrangler d1 migrations apply AUTH_DB --env staging --remote --config .wrangler.staging.generated.json
+bunx wrangler secret bulk --env staging --config .wrangler.staging.generated.json
+bunx wrangler deploy --env staging --strict --config .wrangler.staging.generated.json
+bunx wrangler deployments list --env staging --config .wrangler.staging.generated.json
 bun run --cwd apps/web build:staging
-CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler deploy --cwd apps/web
-CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler deployments list --config apps/web/dist/server/wrangler.json
+bunx wrangler deploy --cwd apps/web --env staging --strict
+bunx wrangler deployments list --cwd apps/web --env staging
 ```
 
 Deploy the API first because the web Worker has a service binding to `amethyst-staging`. Record the git revision, both Worker version IDs and deployment IDs, selected account, operator, and UTC time. A release is not accepted until the remote smoke suite proves health, MCP discovery, authenticated document/section lifecycle, Markdown fidelity, browser invite exchange, realtime replay and revocation, quotas, and kill switches without logging document content.
@@ -45,4 +51,4 @@ Rollback changes active Worker code but does not roll back Durable Object data. 
 
 ## Stop conditions
 
-Do not deploy or continue rollout when the account is ambiguous, a required secret is missing, the local quality gate fails, the candidate introduces a non-backward-compatible Durable Object migration, the smoke suite exposes content or credentials in logs, or the previous verified version is not known.
+Do not deploy or continue rollout when the account is ambiguous, the D1 UUID does not belong to the selected account, a required variable or secret is missing, the local quality gate fails, a committed D1 migration has not been applied, the candidate introduces a non-backward-compatible Durable Object migration, the smoke suite exposes content or credentials in logs, or the previous verified version is not known.

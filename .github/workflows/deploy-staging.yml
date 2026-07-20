@@ -1,0 +1,66 @@
+name: Deploy staging
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amethyst-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: staging
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      AMETHYST_D1_DATABASE_ID: ${{ vars.AMETHYST_D1_DATABASE_ID }}
+      AMETHYST_D1_DATABASE_NAME: ${{ vars.AMETHYST_D1_DATABASE_NAME }}
+      BETTER_AUTH_URL: ${{ vars.BETTER_AUTH_URL }}
+      AUTH_EMAIL_FROM: ${{ vars.AUTH_EMAIL_FROM }}
+      AMETHYST_APP_URL: ${{ vars.AMETHYST_APP_URL }}
+      AUTH_BETA_OWNER_EMAILS: ${{ vars.AUTH_BETA_OWNER_EMAILS }}
+      ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run quality gate
+        run: bun run check
+
+      - name: Render account-specific configuration
+        run: bun run staging:config .wrangler.staging.generated.json
+
+      - name: Apply auth migrations
+        run: bunx wrangler d1 migrations apply AUTH_DB --env staging --remote --config .wrangler.staging.generated.json
+
+      - name: Provision required secrets
+        run: bun -e 'process.stdout.write(JSON.stringify({ADMIN_SECRET: process.env.ADMIN_SECRET, BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET}))' | bunx wrangler secret bulk --env staging --config .wrangler.staging.generated.json
+
+      - name: Deploy API and MCP Worker
+        run: bunx wrangler deploy --env staging --strict --config .wrangler.staging.generated.json
+
+      - name: Build staging web Worker
+        run: bun run --cwd apps/web build:staging
+
+      - name: Deploy web Worker
+        run: bunx wrangler deploy --cwd apps/web --env staging --strict
+
+      - name: Record active deployments
+        run: |
+          bunx wrangler deployments list --env staging --config .wrangler.staging.generated.json
+          bunx wrangler deployments list --cwd apps/web --env staging

@@ -5,7 +5,7 @@
   "compatibility_date": "2026-07-18",
   "compatibility_flags": ["nodejs_compat"],
   "secrets": {
-    "required": ["ADMIN_SECRET"]
+    "required": ["ADMIN_SECRET", "BETTER_AUTH_SECRET"]
   },
   "observability": {
     "enabled": true,
@@ -40,14 +40,14 @@
       "new_sqlite_classes": ["RegistryDurableObject", "AmethystMcpServer"]
     }
   ],
-  // ADMIN_SECRET is intentionally absent. Set it locally in `.dev.vars` and
-  // remotely with `wrangler secret put ADMIN_SECRET --env <environment>`.
+  // ADMIN_SECRET and BETTER_AUTH_SECRET are intentionally absent. Set them
+  // locally in `.dev.vars` and remotely with Wrangler for each environment.
   // Account selection also remains an operator concern: do not commit an
   // account_id here.
   "env": {
     "staging": {
       "name": "amethyst-staging",
-      "secrets": { "required": ["ADMIN_SECRET"] },
+      "secrets": { "required": ["ADMIN_SECRET", "BETTER_AUTH_SECRET"] },
       "vars": {
         "AMETHYST_ENV": "staging",
         "REALTIME_ENABLED": "true",
@@ -71,7 +71,7 @@
     },
     "production": {
       "name": "amethyst-production",
-      "secrets": { "required": ["ADMIN_SECRET"] },
+      "secrets": { "required": ["ADMIN_SECRET", "BETTER_AUTH_SECRET"] },
       "vars": {
         "AMETHYST_ENV": "production",
         "REALTIME_ENABLED": "true",
