@@ -62,7 +62,11 @@ function safeError(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message, retryable: false } }, { status });
 }
 
-function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> | Response {
+async function handleHumanAuthRequest(
+  request: Request,
+  env: Env,
+  maxRequestBytes: number,
+): Promise<Response> {
   const betaOwnerEmails = env.AUTH_BETA_OWNER_EMAILS?.split(",")
     .map((email) => email.trim())
     .filter(Boolean);
@@ -79,6 +83,13 @@ function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> |
   }
 
   try {
+    const body = await readBoundedBody(request, maxRequestBytes);
+    if (!body.ok) {
+      return safeError(413, "request_too_large", "Request exceeds the configured size limit.");
+    }
+    const boundedRequest = new Request(request, {
+      body: request.body ? body.text : undefined,
+    });
     const baseURL = new URL(env.BETTER_AUTH_URL);
     if (baseURL.pathname !== "/" || baseURL.search || baseURL.hash) {
       return safeError(503, "auth_unavailable", "Human authentication is not configured.");
@@ -91,7 +102,7 @@ function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> |
       applicationOrigin: env.AMETHYST_APP_URL,
       betaOwnerEmails,
       ...emailDelivery,
-    }).handler(request);
+    }).handler(boundedRequest);
   } catch {
     return safeError(503, "auth_unavailable", "Human authentication is not configured.");
   }
@@ -222,7 +233,7 @@ export default {
     }
 
     if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
-      return handleHumanAuthRequest(request, env);
+      return handleHumanAuthRequest(request, env, maxRequestBytes);
     }
 
     const credentialMatch = /^\/admin\/agents\/([^/]+)\/api-key$/.exec(url.pathname);

@@ -417,6 +417,35 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
       }
     });
 
+    it.each([
+      ["absent", undefined],
+      ["understated", "1"],
+    ])("measures actual Better Auth body bytes when Content-Length is %s", async (_label, contentLength) => {
+      const request = new Request("https://worker.example/api/auth/sign-in/email", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://app.amethyst.test",
+          "cf-connecting-ip": "203.0.113.80",
+        },
+        body: JSON.stringify({
+          email: "oversized@amethyst.test",
+          password: "x".repeat(128),
+        }),
+      });
+      if (contentLength === undefined) request.headers.delete("content-length");
+      else request.headers.set("content-length", contentLength);
+
+      const response = await worker.fetch(
+        request,
+        { ...env, MAX_REQUEST_BYTES: "32" },
+        createExecutionContext(),
+      );
+
+      expect(response.status).toBe(413);
+      expect(await response.json()).toMatchObject({ error: { code: "request_too_large" } });
+    });
+
     it("fails closed on invalid budget configuration before MCP authentication", async () => {
       const registrySpy = vi.spyOn(env.REGISTRY_DO, "getByName");
       try {
