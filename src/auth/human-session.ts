@@ -47,6 +47,7 @@ export async function resolveHumanSession(request: Request, env: Env): Promise<H
       principalId: await tenantPrincipalId(tenantId.data, session.user.id),
       authentication: "human-session",
       sessionId: session.session.id,
+      tenantRole: membership.role as keyof typeof tenantRoles,
     },
   };
 }

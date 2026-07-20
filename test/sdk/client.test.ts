@@ -73,6 +73,30 @@ describe("generated Amethyst SDK", () => {
     expect(request?.headers.get("x-amethyst-tenant-id")).toBe("engineering-org");
   });
 
+  it("uses a Better Auth cookie for tenant credential administration", async () => {
+    let request: Request | undefined;
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      humanSession: { cookie: "__Secure-better-auth.session_token=signed" },
+      fetch: async (input, init) => {
+        request = new Request(input, init);
+        return Response.json({
+          data: {
+            tenantId: "engineering-org",
+            agentId: "planning-agent",
+            credentialId: "credential-id",
+            apiKey: "returned-once",
+          },
+        });
+      },
+    });
+
+    await sdk.mintTenantAgentCredential("planning-agent", { reason: "onboard repository agent" });
+    expect(request?.headers.get("cookie")).toContain("better-auth.session_token");
+    expect(request?.headers.get("origin")).toBe("https://worker.example");
+    expect(request?.headers.get("authorization")).toBeNull();
+  });
+
   it("normalizes network and invalid JSON failures to typed SDK errors", async () => {
     const network = new AmethystClient({
       origin: "https://worker.example",

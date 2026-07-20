@@ -36,3 +36,5 @@ export const tenantRoles = {
   admin: tenantAdminRole,
   member: tenantMemberRole,
 } as const;
+
+export type TenantRole = keyof typeof tenantRoles;

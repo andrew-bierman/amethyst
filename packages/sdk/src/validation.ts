@@ -4,6 +4,9 @@ const string = (value: unknown) => typeof value === "string";
 const number = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 const arrayOf = (validator: Validator): Validator => (value) => Array.isArray(value) && value.every(validator);
 const nullable: Validator = (value) => value === null;
+const tenantAgentCredential: Validator = (value) =>
+  object(value) && string(value.tenantId) && string(value.agentId) && string(value.credentialId) &&
+  (value.apiKey === undefined || string(value.apiKey));
 
 const documentSummary: Validator = (value) => object(value) && string(value.docId) && string(value.title);
 const sectionSummary: Validator = (value) => object(value) && string(value.sectionId) && string(value.title);
@@ -54,6 +57,9 @@ export const SUCCESS_VALIDATORS = {
   heartbeat: nullable,
   getDiffSince: string,
   logoutBrowserSession: nullable,
+  mintTenantAgentCredential: tenantAgentCredential,
+  rotateTenantAgentCredential: tenantAgentCredential,
+  revokeTenantAgentCredential: tenantAgentCredential,
 } as const satisfies Record<string, Validator>;
 
 export type SuccessOperation = keyof typeof SUCCESS_VALIDATORS;

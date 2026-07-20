@@ -28,11 +28,14 @@ const EXPECTED_OPERATIONS = [
   "listDocuments",
   "listSections",
   "logoutBrowserSession",
+  "mintTenantAgentCredential",
   "openDocumentEventStream",
   "readClaims",
   "readSection",
   "releaseSection",
   "removeCollaborator",
+  "revokeTenantAgentCredential",
+  "rotateTenantAgentCredential",
   "transferOwnership",
   "updateSection",
 ];
@@ -49,7 +52,11 @@ describe("OpenAPI v1 contract", () => {
   });
 
   it("models API-key or browser-session authentication without exposing exchange", () => {
-    expect(OPENAPI_V1.security).toEqual([{ ApiKey: [], AgentId: [] }, { BrowserSession: [] }]);
+    expect(OPENAPI_V1.security).toEqual([
+      { ApiKey: [], AgentId: [], TenantId: [] },
+      { BrowserSession: [] },
+      { HumanSession: [] },
+    ]);
     expect(OPENAPI_V1.paths["/browser/invites/exchange"].post.security).toEqual([]);
     expect(OPENAPI_V1.paths["/browser/session/logout"].post).toMatchObject({
       security: [{ BrowserSession: [] }],
@@ -107,9 +114,13 @@ describe("OpenAPI v1 contract", () => {
   it("documents both credentials, constrained errors, 405 responses, and no administration secret", () => {
     expect(OPENAPI_V1.components.securitySchemes).toHaveProperty("ApiKey");
     expect(OPENAPI_V1.components.securitySchemes).toHaveProperty("AgentId");
+    expect(OPENAPI_V1.components.securitySchemes).toHaveProperty("TenantId");
+    expect(OPENAPI_V1.components.securitySchemes).toHaveProperty("HumanSession");
     expect(JSON.stringify(OPENAPI_V1)).not.toContain("ADMIN_SECRET");
     expect(OPENAPI_V1.components.schemas.ErrorCode.enum).toEqual([
       "unauthorized",
+      "forbidden",
+      "tenant_required",
       "invalid_request",
       "resource_not_found",
       "stale_version",

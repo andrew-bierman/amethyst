@@ -11,6 +11,7 @@ import {
   exchangeBrowserInviteInputSchema,
   removeCollaboratorInputSchema,
   sectionIdInputSchema,
+  tenantAgentCredentialInputSchema,
   transferOwnershipInputSchema,
   updateSectionInputSchema,
 } from "../contracts/operations.ts";
@@ -165,6 +166,33 @@ export function createElysiaApi(env: Env) {
       },
     )
     .post("/api/v1/browser/session/logout", ({ request, set }) => forwardJson<null>(request, env, set))
+    .post(
+      "/api/v1/tenant/agents/:agentId/api-key",
+      ({ request, body, set }) =>
+        forwardJson<AppResult<"mintTenantAgentCredential">>(request, env, set, body),
+      {
+        params: tenantAgentCredentialInputSchema.pick({ agentId: true }),
+        body: tenantAgentCredentialInputSchema.omit({ agentId: true }),
+      },
+    )
+    .put(
+      "/api/v1/tenant/agents/:agentId/api-key",
+      ({ request, body, set }) =>
+        forwardJson<AppResult<"rotateTenantAgentCredential">>(request, env, set, body),
+      {
+        params: tenantAgentCredentialInputSchema.pick({ agentId: true }),
+        body: tenantAgentCredentialInputSchema.omit({ agentId: true }),
+      },
+    )
+    .delete(
+      "/api/v1/tenant/agents/:agentId/api-key",
+      ({ request, body, set }) =>
+        forwardJson<AppResult<"revokeTenantAgentCredential">>(request, env, set, body),
+      {
+        params: tenantAgentCredentialInputSchema.pick({ agentId: true }),
+        body: tenantAgentCredentialInputSchema.omit({ agentId: true }),
+      },
+    )
     .get(
       "/api/v1/documents/:docId",
       ({ request, set }) => forwardJson<AppResult<"getDocumentMetadata">>(request, env, set),

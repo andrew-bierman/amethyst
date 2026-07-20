@@ -21,6 +21,7 @@ const SESSION_COOKIE = "__Host-amethyst_session";
 
 const ERROR_STATUS: Record<ApplicationError["category"], number> = {
   invalid_request: 400,
+  forbidden: 403,
   resource_not_found: 404,
   stale_version: 409,
   conflict: 409,
@@ -212,6 +213,27 @@ async function dispatch(
   env: Env,
 ): Promise<RouteResult> {
   const path = url.pathname.slice(API_PREFIX.length);
+  const tenantCredentialMatch = /^\/tenant\/agents\/([^/]+)\/api-key$/.exec(path);
+  if (tenantCredentialMatch) {
+    const input = {
+      agentId: decodeSegment(tenantCredentialMatch[1]!),
+      ...(await objectBody(request, maxBytes)),
+    };
+    if (request.method === "POST") {
+      return {
+        status: 201,
+        value: await app.mintTenantAgentCredential(input, caller),
+        headers: { "cache-control": "no-store", pragma: "no-cache" },
+      };
+    }
+    if (request.method === "PUT") {
+      return {
+        value: await app.rotateTenantAgentCredential(input, caller),
+        headers: { "cache-control": "no-store", pragma: "no-cache" },
+      };
+    }
+    if (request.method === "DELETE") return { value: await app.revokeTenantAgentCredential(input, caller) };
+  }
   if (path === "/documents" && request.method === "GET") return { value: await app.listDocuments(caller) };
   if (path === "/documents" && request.method === "POST") {
     return { status: 201, value: await app.createDocument(await readJson(request, maxBytes), caller) };
@@ -332,6 +354,7 @@ async function dispatch(
 function allowedMethods(path: string): string[] | undefined {
   const routes: Array<[RegExp, string[]]> = [
     [/^\/documents$/, ["GET", "POST"]],
+    [/^\/tenant\/agents\/[^/]+\/api-key$/, ["POST", "PUT", "DELETE"]],
     [/^\/documents\/[^/]+$/, ["GET"]],
     [/^\/documents\/[^/]+\/markdown$/, ["GET"]],
     [/^\/documents\/[^/]+\/sections$/, ["GET", "POST"]],

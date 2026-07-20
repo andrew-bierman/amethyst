@@ -1,3 +1,4 @@
+import { tenantRoles } from "../auth/permissions.ts";
 import { LEGACY_TENANT_ID, type TenantId } from "../auth/tenant.ts";
 import {
   addCollaboratorInputSchema,
@@ -10,6 +11,7 @@ import {
   documentIdInputSchema,
   removeCollaboratorInputSchema,
   sectionIdInputSchema,
+  tenantAgentCredentialInputSchema,
   transferOwnershipInputSchema,
   updateSectionInputSchema,
 } from "../contracts/operations.ts";
@@ -28,6 +30,13 @@ export interface CreatedDocument {
   title: string;
 }
 
+export interface TenantAgentCredentialResult {
+  tenantId: TenantId;
+  agentId: string;
+  credentialId: string;
+  apiKey?: string;
+}
+
 /**
  * Transport-neutral use cases. All protected-resource authorization is
  * decided by the document coordinator; the registry is only a repairable
@@ -35,6 +44,52 @@ export interface CreatedDocument {
  */
 export class AmethystApplication {
   constructor(private readonly env: Env) {}
+
+  async #manageAgentCredential(
+    action: "mint" | "rotate" | "revoke",
+    input: unknown,
+    caller: CallerContext,
+  ): Promise<TenantAgentCredentialResult> {
+    return executeApplicationOperation(async () => {
+      const { agentId, reason } = tenantAgentCredentialInputSchema.parse(input);
+      const permission = action === "mint" ? "create" : action;
+      const role = caller.tenantRole ? tenantRoles[caller.tenantRole] : undefined;
+      if (
+        caller.authentication !== "human-session" ||
+        !role?.authorize({ agentCredential: [permission] }).success
+      ) {
+        throw new ApplicationError("forbidden", "Tenant administrator permission is required.");
+      }
+      const registry = this.env.REGISTRY_DO.getByName(REGISTRY_NAME);
+      const result =
+        action === "mint"
+          ? await registry.mintApiKey(agentId, caller.principalId, reason, caller.tenantId)
+          : action === "rotate"
+            ? await registry.rotateApiKey(agentId, caller.principalId, reason, caller.tenantId)
+            : await registry.revokeApiKey(agentId, caller.principalId, reason, caller.tenantId);
+      if (!result.ok) {
+        throw new ApplicationError(
+          result.code === "credential_exists" ? "conflict" : "resource_not_found",
+          result.code === "credential_exists"
+            ? "A live credential already exists."
+            : "The requested resource was not found.",
+        );
+      }
+      return { tenantId: caller.tenantId, agentId, ...result };
+    });
+  }
+
+  mintTenantAgentCredential(input: unknown, caller: CallerContext) {
+    return this.#manageAgentCredential("mint", input, caller);
+  }
+
+  rotateTenantAgentCredential(input: unknown, caller: CallerContext) {
+    return this.#manageAgentCredential("rotate", input, caller);
+  }
+
+  revokeTenantAgentCredential(input: unknown, caller: CallerContext) {
+    return this.#manageAgentCredential("revoke", input, caller);
+  }
 
   async #document(docId: string, caller: CallerContext) {
     const coordinator = this.env.DOCUMENT_COORDINATOR_DO.getByName(docId);

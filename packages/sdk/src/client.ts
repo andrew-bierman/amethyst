@@ -12,6 +12,8 @@ export type AmethystClientOptions = {
   tenantId?: string;
   /** Server-side browser session forwarding. Never pass this object to client-side code. */
   browserSession?: { cookie: string; csrfToken: string };
+  /** Server-side Better Auth session forwarding for tenant administration. */
+  humanSession?: { cookie: string };
   fetch?: typeof globalThis.fetch;
   timeoutMs?: number;
 };
@@ -44,7 +46,7 @@ export class AmethystClient {
     }
     this.#origin = origin.origin;
     const apiKeyAuth = Boolean(options.agentId && options.apiKey);
-    if (apiKeyAuth === Boolean(options.browserSession)) {
+    if ([apiKeyAuth, Boolean(options.browserSession), Boolean(options.humanSession)].filter(Boolean).length !== 1) {
       throw new TypeError("AmethystClient requires exactly one authentication method.");
     }
   }
@@ -92,6 +94,9 @@ export class AmethystClient {
   heartbeat(docId: string) { return this.#request<null>("heartbeat", "POST", `/documents/${encodeURIComponent(docId)}/heartbeat`); }
   getDiffSince(docId: string, sectionId: string, baseVersion: string) { return this.#request<Schema<"MarkdownDiff">>("getDiffSince", "GET", `${this.#section(docId, sectionId)}/diff?baseVersion=${encodeURIComponent(baseVersion)}`); }
   logoutBrowserSession() { return this.#request<null>("logoutBrowserSession", "POST", "/browser/session/logout"); }
+  mintTenantAgentCredential(agentId: string, body: Schema<"TenantAgentCredentialRequest">) { return this.#request<Schema<"TenantAgentCredential">>("mintTenantAgentCredential", "POST", `/tenant/agents/${encodeURIComponent(agentId)}/api-key`, body); }
+  rotateTenantAgentCredential(agentId: string, body: Schema<"TenantAgentCredentialRequest">) { return this.#request<Schema<"TenantAgentCredential">>("rotateTenantAgentCredential", "PUT", `/tenant/agents/${encodeURIComponent(agentId)}/api-key`, body); }
+  revokeTenantAgentCredential(agentId: string, body: Schema<"TenantAgentCredentialRequest">) { return this.#request<Schema<"TenantAgentCredential">>("revokeTenantAgentCredential", "DELETE", `/tenant/agents/${encodeURIComponent(agentId)}/api-key`, body); }
 
   /** Opens the public metadata-only realtime stream. The returned response owns the WebSocket. */
   openDocumentEventStream(docId: string, afterCursor = 0): Promise<Response> {
@@ -115,7 +120,12 @@ export class AmethystClient {
         method,
         signal: controller.signal,
         headers: {
-          ...(this.options.browserSession
+          ...(this.options.humanSession
+            ? {
+                cookie: this.options.humanSession.cookie,
+                ...(["GET", "HEAD"].includes(method) ? {} : { origin: this.#origin }),
+              }
+            : this.options.browserSession
             ? {
                 cookie: this.options.browserSession.cookie,
                 ...(["GET", "HEAD"].includes(method)
@@ -244,7 +254,7 @@ function isDataEnvelope(value: unknown): value is { data: unknown } {
 }
 
 const ERROR_CODES: ReadonlySet<string> = new Set([
-  "unauthorized", "invalid_request", "resource_not_found", "stale_version", "conflict",
+  "unauthorized", "forbidden", "tenant_required", "invalid_request", "resource_not_found", "stale_version", "conflict",
   "limit_exceeded", "internal", "configuration_error", "request_too_large", "method_not_allowed",
 ]);
 

@@ -4,6 +4,22 @@
  */
 
 export interface paths {
+    "/tenant/agents/{agentId}/api-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["rotateTenantAgentCredential"];
+        post: operations["mintTenantAgentCredential"];
+        delete: operations["revokeTenantAgentCredential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/browser/invites/exchange": {
         parameters: {
             query?: never;
@@ -303,6 +319,15 @@ export interface components {
         BaseVersion: string;
         /** @enum {string} */
         CollaboratorRole: "editor" | "viewer";
+        TenantAgentCredentialRequest: {
+            reason: string;
+        };
+        TenantAgentCredential: {
+            tenantId: components["schemas"]["Identifier"];
+            agentId: components["schemas"]["Identifier"];
+            credentialId: string;
+            apiKey?: string;
+        };
         CreateDocumentRequest: {
             title: components["schemas"]["Title"];
             operationId: components["schemas"]["Identifier"];
@@ -456,7 +481,7 @@ export interface components {
         MarkdownDiff: string;
         NullResult: null;
         /** @enum {string} */
-        ErrorCode: "unauthorized" | "invalid_request" | "resource_not_found" | "stale_version" | "conflict" | "limit_exceeded" | "internal" | "configuration_error" | "request_too_large" | "method_not_allowed";
+        ErrorCode: "unauthorized" | "forbidden" | "tenant_required" | "invalid_request" | "resource_not_found" | "stale_version" | "conflict" | "limit_exceeded" | "internal" | "configuration_error" | "request_too_large" | "method_not_allowed";
         ErrorEnvelope: {
             error: {
                 code: components["schemas"]["ErrorCode"];
@@ -493,6 +518,117 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    rotateTenantAgentCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TenantAgentCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["TenantAgentCredential"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    mintTenantAgentCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TenantAgentCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful operation */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["TenantAgentCredential"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    revokeTenantAgentCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agentId: components["schemas"]["Identifier"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TenantAgentCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["TenantAgentCredential"];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
     exchangeBrowserInvite: {
         parameters: {
             query?: never;
@@ -519,6 +655,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -551,6 +688,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -581,6 +719,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -615,6 +754,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -647,6 +787,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -679,6 +820,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -713,6 +855,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -770,6 +913,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -806,6 +950,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -839,6 +984,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -876,6 +1022,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -909,6 +1056,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -945,6 +1093,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -981,6 +1130,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1014,6 +1164,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1050,6 +1201,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1082,6 +1234,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1115,6 +1268,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1148,6 +1302,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1180,6 +1335,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1212,6 +1368,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];
@@ -1247,6 +1404,7 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Error"];

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export type ApplicationErrorCategory =
   | "invalid_request"
+  | "forbidden"
   | "resource_not_found"
   | "stale_version"
   | "conflict"

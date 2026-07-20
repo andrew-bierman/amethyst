@@ -19,6 +19,7 @@ const success = (name: string, status = "200") => ({
   },
   "400": { $ref: "#/components/responses/Error" },
   "401": { $ref: "#/components/responses/Error" },
+  "403": { $ref: "#/components/responses/Error" },
   "404": { $ref: "#/components/responses/Error" },
   "409": { $ref: "#/components/responses/Error" },
   "413": { $ref: "#/components/responses/Error" },
@@ -41,8 +42,31 @@ export const OPENAPI_V1 = {
   openapi: "3.1.0",
   info: { title: "Amethyst API", version: "1.0.0" },
   servers: [{ url: "/api/v1" }],
-  security: [{ ApiKey: [], AgentId: [] }, { BrowserSession: [] }],
+  security: [{ ApiKey: [], AgentId: [], TenantId: [] }, { BrowserSession: [] }, { HumanSession: [] }],
   paths: {
+    "/tenant/agents/{agentId}/api-key": {
+      post: {
+        operationId: "mintTenantAgentCredential",
+        security: [{ HumanSession: [] }],
+        parameters: [agent],
+        requestBody: body("TenantAgentCredentialRequest"),
+        responses: success("TenantAgentCredential", "201"),
+      },
+      put: {
+        operationId: "rotateTenantAgentCredential",
+        security: [{ HumanSession: [] }],
+        parameters: [agent],
+        requestBody: body("TenantAgentCredentialRequest"),
+        responses: success("TenantAgentCredential"),
+      },
+      delete: {
+        operationId: "revokeTenantAgentCredential",
+        security: [{ HumanSession: [] }],
+        parameters: [agent],
+        requestBody: body("TenantAgentCredentialRequest"),
+        responses: success("TenantAgentCredential"),
+      },
+    },
     "/browser/invites/exchange": {
       post: {
         operationId: "exchangeBrowserInvite",
@@ -189,6 +213,13 @@ export const OPENAPI_V1 = {
     securitySchemes: {
       ApiKey: { type: "http", scheme: "bearer" },
       AgentId: { type: "apiKey", in: "header", name: "X-Amethyst-Agent-Id" },
+      TenantId: { type: "apiKey", in: "header", name: "X-Amethyst-Tenant-Id" },
+      HumanSession: {
+        type: "apiKey",
+        in: "cookie",
+        name: "__Secure-better-auth.session_token",
+        description: "Better Auth human session with a verified active organization membership.",
+      },
       BrowserSession: {
         type: "apiKey",
         in: "cookie",
@@ -208,6 +239,15 @@ export const OPENAPI_V1 = {
       Title: { type: "string", minLength: 1, maxLength: 500 },
       BaseVersion: { type: "string", minLength: 1, maxLength: 65_536 },
       CollaboratorRole: { type: "string", enum: ["editor", "viewer"] },
+      TenantAgentCredentialRequest: closedObject(["reason"], {
+        reason: { type: "string", minLength: 1, maxLength: 500 },
+      }),
+      TenantAgentCredential: closedObject(["tenantId", "agentId", "credentialId"], {
+        tenantId: ref("Identifier"),
+        agentId: ref("Identifier"),
+        credentialId: { type: "string", minLength: 1 },
+        apiKey: { type: "string", minLength: 1 },
+      }),
       CreateDocumentRequest: closedObject(["title", "operationId"], {
         title: ref("Title"),
         operationId: ref("Identifier"),
@@ -349,6 +389,8 @@ export const OPENAPI_V1 = {
         type: "string",
         enum: [
           "unauthorized",
+          "forbidden",
+          "tenant_required",
           "invalid_request",
           "resource_not_found",
           "stale_version",

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { TenantRole } from "../auth/permissions.ts";
 import { type TenantId, tenantIdSchema } from "../auth/tenant.ts";
 
 /** Stable principal and resource identifiers accepted at the public boundary. */
@@ -54,6 +55,8 @@ export interface CallerContext {
   principalId: string;
   authentication: "api-key" | "browser-session" | "human-session" | "internal";
   sessionId?: string;
+  /** Better Auth organization role; present only for verified human sessions. */
+  tenantRole?: TenantRole;
   /** Browser sessions are capability credentials for exactly one document. */
   documentScope?: string;
 }
@@ -63,6 +66,9 @@ export { tenantIdSchema };
 export const documentIdInputSchema = z.object({ docId: identifierSchema }).strict();
 export const sectionIdInputSchema = documentIdInputSchema.extend({ sectionId: identifierSchema }).strict();
 export const operationIdSchema = identifierSchema;
+export const tenantAgentCredentialInputSchema = z
+  .object({ agentId: identifierSchema, reason: z.string().trim().min(1).max(500) })
+  .strict();
 export const createDocumentInputSchema = z
   .object({ title: titleSchema, operationId: operationIdSchema })
   .strict();
@@ -112,6 +118,9 @@ export const documentEventsInputSchema = documentIdInputSchema
   .strict();
 
 export const PUBLIC_OPERATIONS = {
+  mint_tenant_agent_credential: ["rest", "sdk"],
+  rotate_tenant_agent_credential: ["rest", "sdk"],
+  revoke_tenant_agent_credential: ["rest", "sdk"],
   create_browser_invite: ["rest", "sdk", "web"],
   exchange_browser_invite: ["rest", "web"],
   logout_browser_session: ["rest", "web"],
