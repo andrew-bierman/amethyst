@@ -37,6 +37,7 @@ describe("Amethyst Better Auth configuration", () => {
     expect(sql).toContain('create table "organization"');
     expect(sql).toContain('create table "member"');
     expect(sql).toContain('create table "invitation"');
+    expect(sql).toContain('create table "rateLimit"');
 
     await migrations.runMigrations();
 
@@ -50,11 +51,48 @@ describe("Amethyst Better Auth configuration", () => {
         "invitation",
         "member",
         "organization",
+        "rateLimit",
         "session",
         "user",
         "verification",
       ]),
     );
+  });
+
+  it("enforces sign-in throttles through D1 rather than isolate memory", async () => {
+    const auth = createAmethystAuth({
+      database: env.AUTH_DB!,
+      secret: TEST_SECRET,
+      baseURL: "https://amethyst.test",
+      applicationOrigin: "https://app.amethyst.test",
+      betaOwnerEmails: ["rate-limited@amethyst.test"],
+      sendVerificationEmail: async () => undefined,
+    });
+    await (await getMigrations(auth.options)).runMigrations();
+
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const response = await auth.handler(
+        new Request("https://amethyst.test/api/auth/sign-in/email", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://app.amethyst.test",
+            "cf-connecting-ip": "192.0.2.42",
+          },
+          body: JSON.stringify({
+            email: "rate-limited@amethyst.test",
+            password: "incorrect-password",
+          }),
+        }),
+      );
+      statuses.push(response.status);
+    }
+
+    expect(statuses).toEqual([401, 401, 401, 429]);
+    expect(
+      await env.AUTH_DB!.prepare('SELECT COUNT(*) AS count FROM "rateLimit"').first<{ count: number }>(),
+    ).toEqual({ count: 1 });
   });
 
   it("gates verified signup and tenant creation to private-beta owners", async () => {
@@ -75,22 +113,22 @@ describe("Amethyst Better Auth configuration", () => {
     });
     await (await getMigrations(auth.options)).runMigrations();
 
-    const signUp = (email: string, origin = "https://app.amethyst.test") =>
+    const signUp = (email: string, origin = "https://app.amethyst.test", clientIp = "192.0.2.10") =>
       auth.handler(
         new Request("https://amethyst.test/api/auth/sign-up/email", {
           method: "POST",
-          headers: { "content-type": "application/json", origin },
+          headers: { "content-type": "application/json", origin, "cf-connecting-ip": clientIp },
           body: JSON.stringify({ name: "Beta User", email, password: "correct-horse-battery-staple" }),
         }),
       );
 
-    const hostileOrigin = await signUp("owner@amethyst.test", "https://hostile.test");
+    const hostileOrigin = await signUp("owner@amethyst.test", "https://hostile.test", "192.0.2.11");
     expect(hostileOrigin.status).toBe(403);
 
-    const outsider = await signUp("outsider@amethyst.test");
+    const outsider = await signUp("outsider@amethyst.test", undefined, "192.0.2.12");
     expect(outsider.status).toBe(400);
 
-    const owner = await signUp("owner@amethyst.test");
+    const owner = await signUp("owner@amethyst.test", undefined, "192.0.2.13");
     expect(owner.status).toBe(200);
     expect(await owner.json()).toMatchObject({ token: null, user: { emailVerified: false } });
     expect(verificationMessages).toEqual([
@@ -165,7 +203,7 @@ describe("Amethyst Better Auth configuration", () => {
     expect(invitation.status).toBe(200);
     expect(invitations).toEqual([{ id: expect.any(String), email: "member@amethyst.test" }]);
 
-    const invitedMember = await signUp("member@amethyst.test");
+    const invitedMember = await signUp("member@amethyst.test", undefined, "192.0.2.14");
     expect(invitedMember.status).toBe(200);
     expect(verificationMessages.at(-1)?.email).toBe("member@amethyst.test");
 

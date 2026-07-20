@@ -87,6 +87,15 @@ export function createAmethystAuth(config: BetterAuthConfig) {
     database: config.database,
     secret: config.secret,
     baseURL: config.baseURL,
+    rateLimit: {
+      enabled: true,
+      storage: "database",
+    },
+    advanced: {
+      ipAddress: {
+        ipAddressHeaders: ["cf-connecting-ip"],
+      },
+    },
     ...(applicationOrigin ? { trustedOrigins: [applicationOrigin] } : {}),
     emailAndPassword: {
       enabled: emailAndPasswordEnabled,
