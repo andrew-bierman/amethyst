@@ -48,6 +48,7 @@ describe("Amethyst Better Auth configuration", () => {
 
   it("gates verified signup and tenant creation to private-beta owners", async () => {
     const verificationMessages: Array<{ email: string; url: string }> = [];
+    const invitations: Array<{ id: string; email: string }> = [];
     const auth = createAmethystAuth({
       database: env.AUTH_DB!,
       secret: TEST_SECRET,
@@ -55,6 +56,9 @@ describe("Amethyst Better Auth configuration", () => {
       betaOwnerEmails: ["OWNER@amethyst.test"],
       sendVerificationEmail: async ({ user, url }) => {
         verificationMessages.push({ email: user.email, url });
+      },
+      sendOrganizationInvitation: async ({ id, email }) => {
+        invitations.push({ id, email });
       },
     });
     await (await getMigrations(auth.options)).runMigrations();
@@ -113,5 +117,77 @@ describe("Amethyst Better Auth configuration", () => {
       }),
     );
     expect(organization.status).toBe(200);
+    const organizationBody = (await organization.json()) as { id: string };
+
+    const invitation = await auth.handler(
+      new Request("https://amethyst.test/api/auth/organization/invite-member", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: cookie ?? "",
+          origin: "https://amethyst.test",
+        },
+        body: JSON.stringify({
+          email: "member@amethyst.test",
+          role: "member",
+          organizationId: organizationBody.id,
+        }),
+      }),
+    );
+    expect(invitation.status).toBe(200);
+    expect(invitations).toEqual([{ id: expect.any(String), email: "member@amethyst.test" }]);
+
+    const invitedMember = await signUp("member@amethyst.test");
+    expect(invitedMember.status).toBe(200);
+    expect(verificationMessages.at(-1)?.email).toBe("member@amethyst.test");
+
+    const memberVerification = await auth.handler(new Request(verificationMessages.at(-1)!.url));
+    expect(memberVerification.status).toBe(302);
+    const memberSignIn = await auth.handler(
+      new Request("https://amethyst.test/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://amethyst.test" },
+        body: JSON.stringify({
+          email: "member@amethyst.test",
+          password: "correct-horse-battery-staple",
+        }),
+      }),
+    );
+    expect(memberSignIn.status).toBe(200);
+    const memberCookie = memberSignIn.headers.get("set-cookie")?.split(";", 1)[0];
+
+    const acceptInvitation = await auth.handler(
+      new Request("https://amethyst.test/api/auth/organization/accept-invitation", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: memberCookie ?? "",
+          origin: "https://amethyst.test",
+        },
+        body: JSON.stringify({ invitationId: invitations[0]!.id }),
+      }),
+    );
+    expect(acceptInvitation.status).toBe(200);
+
+    const memberOrganization = await auth.handler(
+      new Request("https://amethyst.test/api/auth/organization/create", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: memberCookie ?? "",
+          origin: "https://amethyst.test",
+        },
+        body: JSON.stringify({ name: "Unauthorized Tenant", slug: "unauthorized-tenant" }),
+      }),
+    );
+    expect(memberOrganization.status).toBe(403);
+
+    const signOut = await auth.handler(
+      new Request("https://amethyst.test/api/auth/sign-out", {
+        method: "POST",
+        headers: { cookie: memberCookie ?? "", origin: "https://amethyst.test" },
+      }),
+    );
+    expect(signOut.status).toBe(200);
   });
 });
