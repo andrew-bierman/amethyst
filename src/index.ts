@@ -286,6 +286,7 @@ export default {
       // doesn't declare `.props` in its ambient type, hence the cast.
       (ctx as ExecutionContext & { props?: Record<string, unknown> }).props = {
         callerAgentId: auth.callerAgentId,
+        tenantId: auth.tenantId,
       };
 
       return mcpHandler.fetch(request, env, ctx);

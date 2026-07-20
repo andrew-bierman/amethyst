@@ -143,7 +143,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     } else {
       const auth = await authenticateRequest(request, env);
       if (!auth.ok) return jsonError(401, "unauthorized", "Valid API credentials are required.");
-      caller = apiKeyCaller(auth.callerAgentId);
+      caller = apiKeyCaller(auth.callerAgentId, auth.tenantId);
     }
   }
   const app = new AmethystApplication(env);

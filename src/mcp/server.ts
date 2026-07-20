@@ -19,12 +19,14 @@ import { McpAgent } from "agents/mcp";
 import { z } from "zod";
 import { ApplicationError } from "../application/errors.ts";
 import { AmethystApplication, apiKeyCaller } from "../application/operations.ts";
+import { type TenantId, tenantIdSchema } from "../auth/tenant.ts";
 import type { ChangeNotification } from "../durable-objects/section-do.ts";
 import type { Env } from "../types.ts";
 
 /** Per-session auth context threaded onto this DO via `ctx.props` (see the module comment). */
 interface AmethystMcpProps extends Record<string, unknown> {
   callerAgentId: string;
+  tenantId: TenantId;
 }
 
 /** Bounded long-poll window for `subscribe` (see its registration below for why this shape was chosen). */
@@ -78,8 +80,14 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
     return new AmethystApplication(this.env);
   }
 
+  #tenantId(): TenantId {
+    const tenant = tenantIdSchema.safeParse(this.props?.tenantId);
+    if (!tenant.success) throw new Error("Amethyst MCP session is missing an authenticated tenant.");
+    return tenant.data;
+  }
+
   #caller() {
-    return apiKeyCaller(this.#callerAgentId());
+    return apiKeyCaller(this.#callerAgentId(), this.#tenantId());
   }
 
   async init(): Promise<void> {

@@ -8,6 +8,8 @@ export type AmethystClientOptions = {
   origin: string;
   agentId?: string;
   apiKey?: string;
+  /** Organization that owns this agent credential. Omit only for legacy beta keys. */
+  tenantId?: string;
   /** Server-side browser session forwarding. Never pass this object to client-side code. */
   browserSession?: { cookie: string; csrfToken: string };
   fetch?: typeof globalThis.fetch;
@@ -123,6 +125,7 @@ export class AmethystClient {
             : {
                 authorization: `Bearer ${this.options.apiKey}`,
                 "x-amethyst-agent-id": this.options.agentId!,
+                ...(this.options.tenantId ? { "x-amethyst-tenant-id": this.options.tenantId } : {}),
               }),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },

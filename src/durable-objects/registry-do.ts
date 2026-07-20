@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { LEGACY_TENANT_ID, type TenantId } from "../auth/tenant.ts";
+import { LEGACY_TENANT_ID, type TenantId, tenantIdSchema, tenantPrincipalId } from "../auth/tenant.ts";
 import type { DocumentRole } from "../contracts/operations.ts";
 import { base64UrlToBytes, bytesToBase64Url } from "../shared/base64.ts";
 import { timingSafeEqual } from "../shared/timing-safe-equal.ts";
@@ -48,6 +48,8 @@ interface StoredCredential {
   hash: string;
   createdAt: string;
   createdBy: string;
+  /** Immutable organization authority; legacy records are backfilled in place. */
+  tenantId: TenantId;
 }
 
 interface BrowserInvite {
@@ -115,6 +117,7 @@ export interface CredentialAuditEvent {
   action: CredentialAction;
   actorId: string;
   agentId: string;
+  tenantId: TenantId;
   credentialId?: string;
   reason: string;
   result: "succeeded" | "rejected";
@@ -188,6 +191,16 @@ function emptyState(): RegistryState {
   };
 }
 
+function credentialStorageKey(agentId: string, tenantId: TenantId): string {
+  return tenantId === LEGACY_TENANT_ID
+    ? agentId
+    : `${tenantId.length}:${tenantId}${agentId.length}:${agentId}`;
+}
+
+async function credentialPrincipalId(agentId: string, tenantId: TenantId): Promise<string> {
+  return tenantId === LEGACY_TENANT_ID ? agentId : tenantPrincipalId(tenantId, agentId);
+}
+
 /** SHA-256(salt || utf8(key)), base64url-encoded. Workers-native (`crypto.subtle`) -- no Node-only crypto dependency (per the task's constraint that this must run in workerd). */
 async function hashKey(salt: Uint8Array, key: string): Promise<string> {
   const keyBytes = new TextEncoder().encode(key);
@@ -230,6 +243,16 @@ export class RegistryDurableObject extends DurableObject<Env> {
           credential.credentialId = crypto.randomUUID();
           credential.createdAt = credential.createdAt ?? new Date().toISOString();
           credential.createdBy = credential.createdBy ?? "legacy-migration";
+          migrated = true;
+        }
+        if (!credential.tenantId) {
+          credential.tenantId = LEGACY_TENANT_ID;
+          migrated = true;
+        }
+      }
+      for (const event of this.#state.credentialAudit) {
+        if (!event.tenantId) {
+          event.tenantId = LEGACY_TENANT_ID;
           migrated = true;
         }
       }
@@ -617,7 +640,10 @@ export class RegistryDurableObject extends DurableObject<Env> {
     return result;
   }
 
-  async #createCredential(actorId: string): Promise<{ credential: StoredCredential; apiKey: string }> {
+  async #createCredential(
+    actorId: string,
+    tenantId: TenantId,
+  ): Promise<{ credential: StoredCredential; apiKey: string }> {
     const apiKey = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const credential: StoredCredential = {
@@ -626,6 +652,7 @@ export class RegistryDurableObject extends DurableObject<Env> {
       hash: await hashKey(salt, apiKey),
       createdAt: new Date().toISOString(),
       createdBy: actorId,
+      tenantId,
     };
     return { credential, apiKey };
   }
@@ -809,15 +836,23 @@ export class RegistryDurableObject extends DurableObject<Env> {
   }
 
   /** Mint exactly once. A live credential is never silently replaced. */
-  async mintApiKey(agentId: string, actorId: string, reason: string): Promise<CredentialMutationResult> {
+  async mintApiKey(
+    agentId: string,
+    actorId: string,
+    reason: string,
+    tenantId: TenantId = LEGACY_TENANT_ID,
+  ): Promise<CredentialMutationResult> {
+    const credentialTenantId = tenantIdSchema.parse(tenantId);
     return this.#serializeCredentialMutation(async () => {
       const state = await this.#getState();
-      const existing = state.apiKeys[agentId];
+      const storageKey = credentialStorageKey(agentId, credentialTenantId);
+      const existing = state.apiKeys[storageKey];
       if (existing) {
         this.#audit(state, {
           action: "mint",
           actorId,
           agentId,
+          tenantId: credentialTenantId,
           credentialId: existing.credentialId,
           reason,
           result: "rejected",
@@ -827,12 +862,13 @@ export class RegistryDurableObject extends DurableObject<Env> {
         return { ok: false, code: "credential_exists" };
       }
 
-      const { credential, apiKey } = await this.#createCredential(actorId);
-      state.apiKeys[agentId] = credential;
+      const { credential, apiKey } = await this.#createCredential(actorId, credentialTenantId);
+      state.apiKeys[storageKey] = credential;
       this.#audit(state, {
         action: "mint",
         actorId,
         agentId,
+        tenantId: credentialTenantId,
         credentialId: credential.credentialId,
         reason,
         result: "succeeded",
@@ -843,15 +879,23 @@ export class RegistryDurableObject extends DurableObject<Env> {
   }
 
   /** Explicitly replace only the named agent's existing credential. */
-  async rotateApiKey(agentId: string, actorId: string, reason: string): Promise<CredentialMutationResult> {
+  async rotateApiKey(
+    agentId: string,
+    actorId: string,
+    reason: string,
+    tenantId: TenantId = LEGACY_TENANT_ID,
+  ): Promise<CredentialMutationResult> {
+    const credentialTenantId = tenantIdSchema.parse(tenantId);
     return this.#serializeCredentialMutation(async () => {
       const state = await this.#getState();
-      const existing = state.apiKeys[agentId];
+      const storageKey = credentialStorageKey(agentId, credentialTenantId);
+      const existing = state.apiKeys[storageKey];
       if (!existing) {
         this.#audit(state, {
           action: "rotate",
           actorId,
           agentId,
+          tenantId: credentialTenantId,
           reason,
           result: "rejected",
           code: "credential_not_found",
@@ -860,18 +904,20 @@ export class RegistryDurableObject extends DurableObject<Env> {
         return { ok: false, code: "credential_not_found" };
       }
 
-      const { credential, apiKey } = await this.#createCredential(actorId);
-      state.apiKeys[agentId] = credential;
-      this.#invalidateInvitesCreatedBy(state, agentId);
+      const { credential, apiKey } = await this.#createCredential(actorId, credentialTenantId);
+      state.apiKeys[storageKey] = credential;
+      const principalId = await credentialPrincipalId(agentId, credentialTenantId);
+      this.#invalidateInvitesCreatedBy(state, principalId);
       this.#audit(state, {
         action: "rotate",
         actorId,
         agentId,
+        tenantId: credentialTenantId,
         credentialId: credential.credentialId,
         reason,
         result: "succeeded",
       });
-      this.#enqueuePrincipalClosures(state, agentId, "credential_rotated");
+      this.#enqueuePrincipalClosures(state, principalId, "credential_rotated");
       await this.#persist(state);
       await this.#attemptRealtimeClosures(state);
       return { ok: true, credentialId: credential.credentialId, apiKey };
@@ -879,15 +925,23 @@ export class RegistryDurableObject extends DurableObject<Env> {
   }
 
   /** Revoke the named agent's current credential. */
-  async revokeApiKey(agentId: string, actorId: string, reason: string): Promise<CredentialMutationResult> {
+  async revokeApiKey(
+    agentId: string,
+    actorId: string,
+    reason: string,
+    tenantId: TenantId = LEGACY_TENANT_ID,
+  ): Promise<CredentialMutationResult> {
+    const credentialTenantId = tenantIdSchema.parse(tenantId);
     return this.#serializeCredentialMutation(async () => {
       const state = await this.#getState();
-      const existing = state.apiKeys[agentId];
+      const storageKey = credentialStorageKey(agentId, credentialTenantId);
+      const existing = state.apiKeys[storageKey];
       if (!existing) {
         this.#audit(state, {
           action: "revoke",
           actorId,
           agentId,
+          tenantId: credentialTenantId,
           reason,
           result: "rejected",
           code: "credential_not_found",
@@ -896,17 +950,19 @@ export class RegistryDurableObject extends DurableObject<Env> {
         return { ok: false, code: "credential_not_found" };
       }
 
-      delete state.apiKeys[agentId];
-      this.#invalidateInvitesCreatedBy(state, agentId);
+      delete state.apiKeys[storageKey];
+      const principalId = await credentialPrincipalId(agentId, credentialTenantId);
+      this.#invalidateInvitesCreatedBy(state, principalId);
       this.#audit(state, {
         action: "revoke",
         actorId,
         agentId,
+        tenantId: credentialTenantId,
         credentialId: existing.credentialId,
         reason,
         result: "succeeded",
       });
-      this.#enqueuePrincipalClosures(state, agentId, "credential_revoked");
+      this.#enqueuePrincipalClosures(state, principalId, "credential_revoked");
       await this.#persist(state);
       await this.#attemptRealtimeClosures(state);
       return { ok: true, credentialId: existing.credentialId };
@@ -935,10 +991,15 @@ export class RegistryDurableObject extends DurableObject<Env> {
    * callers can treat "unknown agent" and "wrong key" identically -- a
    * caller must never be able to distinguish the two from the response.
    */
-  async validateApiKey(agentId: string, presentedKey: string): Promise<boolean> {
+  async validateApiKey(
+    agentId: string,
+    presentedKey: string,
+    tenantId: TenantId = LEGACY_TENANT_ID,
+  ): Promise<boolean> {
+    const credentialTenantId = tenantIdSchema.parse(tenantId);
     const state = await this.#getState();
-    const credential = state.apiKeys[agentId];
-    if (!credential) return false;
+    const credential = state.apiKeys[credentialStorageKey(agentId, credentialTenantId)];
+    if (!credential || credential.tenantId !== credentialTenantId) return false;
     const candidateHash = await hashKey(base64UrlToBytes(credential.salt), presentedKey);
     return timingSafeEqual(candidateHash, credential.hash);
   }

@@ -8,9 +8,10 @@
  *
  *   X-Amethyst-Agent-Id: <agentId>
  *   Authorization: Bearer <raw-api-key>
+ *   X-Amethyst-Tenant-Id: <organization-id> (omitted only for legacy keys)
  *
- * The agent asserts its own identity via `X-Amethyst-Agent-Id`; the bearer
- * token is the raw key minted for that identity (see
+ * The agent supplies its external label and credential tenant; the bearer
+ * token validates that pair and resolves it to an opaque internal principal (see
  * `RegistryDurableObject.mintApiKey`, exposed out-of-band via the `/admin`
  * route in `src/index.ts`, never through an MCP tool -- KTD9 states keys
  * are "generated out-of-band"). Splitting identity and credential into two
@@ -24,12 +25,16 @@
  * needing to drive a full MCP protocol session.
  */
 
+import { LEGACY_TENANT_ID, tenantIdSchema, tenantPrincipalId } from "../auth/tenant.ts";
 import type { Env } from "../types.ts";
 import { REGISTRY_NAME } from "./tools/shared.ts";
 
 export const AGENT_ID_HEADER = "x-amethyst-agent-id";
+export const AGENT_TENANT_HEADER = "x-amethyst-tenant-id";
 
-export type AuthOutcome = { ok: true; callerAgentId: string } | { ok: false; message: string };
+export type AuthOutcome =
+  | { ok: true; callerAgentId: string; tenantId: string }
+  | { ok: false; message: string };
 
 function extractBearerToken(request: Request): string | undefined {
   const header = request.headers.get("authorization");
@@ -46,8 +51,11 @@ function extractBearerToken(request: Request): string | undefined {
 export async function authenticateRequest(request: Request, env: Env): Promise<AuthOutcome> {
   const agentId = request.headers.get(AGENT_ID_HEADER)?.trim();
   const presentedKey = extractBearerToken(request);
+  const parsedTenant = tenantIdSchema.safeParse(
+    request.headers.get(AGENT_TENANT_HEADER)?.trim() || LEGACY_TENANT_ID,
+  );
 
-  if (!agentId || !presentedKey) {
+  if (!agentId || !presentedKey || !parsedTenant.success) {
     return {
       ok: false,
       message:
@@ -57,10 +65,15 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
   }
 
   const registry = env.REGISTRY_DO.getByName(REGISTRY_NAME);
-  const valid = await registry.validateApiKey(agentId, presentedKey);
+  const tenantId = parsedTenant.data;
+  const valid = await registry.validateApiKey(agentId, presentedKey, tenantId);
   if (!valid) {
     return { ok: false, message: "Invalid API key for the given agent id." };
   }
 
-  return { ok: true, callerAgentId: agentId };
+  return {
+    ok: true,
+    callerAgentId: tenantId === LEGACY_TENANT_ID ? agentId : await tenantPrincipalId(tenantId, agentId),
+    tenantId,
+  };
 }

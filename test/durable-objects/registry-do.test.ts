@@ -1,6 +1,7 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { LEGACY_TENANT_ID } from "../../src/auth/tenant.ts";
 import {
   BROWSER_INVITE_LIMIT,
   BROWSER_INVITES_PER_DOCUMENT_LIMIT,
@@ -422,6 +423,32 @@ describe("RegistryDurableObject (U7 gap-resolution)", () => {
   });
 
   describe("API-key credentials (KTD9)", () => {
+    it("migrates a live legacy credential without changing its key hash or access", async () => {
+      const registry = freshRegistry();
+      const rawKey = await mint(registry, "legacy-agent");
+      let originalHash = "";
+      await runInDurableObject(registry, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          apiKeys: Record<string, { hash: string; tenantId?: string }>;
+        };
+        originalHash = stored.apiKeys["legacy-agent"]!.hash;
+        delete stored.apiKeys["legacy-agent"]!.tenantId;
+        await state.storage.put(STORAGE_KEY, stored);
+      });
+
+      await evictDurableObject(registry);
+      expect(await registry.validateApiKey("legacy-agent", rawKey)).toBe(true);
+      await runInDurableObject(registry, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          apiKeys: Record<string, { hash: string; tenantId: string }>;
+        };
+        expect(stored.apiKeys["legacy-agent"]).toMatchObject({
+          hash: originalHash,
+          tenantId: LEGACY_TENANT_ID,
+        });
+      });
+    });
+
     it("mintApiKey returns a raw key that validateApiKey then accepts", async () => {
       const registry = freshRegistry();
       const rawKey = await mint(registry, "agent-a");
@@ -551,6 +578,7 @@ describe("RegistryDurableObject (U7 gap-resolution)", () => {
             action: "mint",
             actorId: "seed-operator",
             agentId: "seed-agent",
+            tenantId: LEGACY_TENANT_ID,
             reason: "seed",
             result: "rejected",
             code: "credential_exists",

@@ -55,6 +55,24 @@ describe("generated Amethyst SDK", () => {
     expect(error).toMatchObject({ status: 404, code: "resource_not_found", retryable: false });
   });
 
+  it("sends the tenant authority for organization-owned agent credentials", async () => {
+    let request: Request | undefined;
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      agentId: "planning-agent",
+      apiKey: "tenant-key",
+      tenantId: "engineering-org",
+      fetch: async (input, init) => {
+        request = new Request(input, init);
+        return Response.json({ data: [] });
+      },
+    });
+
+    await sdk.listDocuments();
+    expect(request?.headers.get("x-amethyst-agent-id")).toBe("planning-agent");
+    expect(request?.headers.get("x-amethyst-tenant-id")).toBe("engineering-org");
+  });
+
   it("normalizes network and invalid JSON failures to typed SDK errors", async () => {
     const network = new AmethystClient({
       origin: "https://worker.example",

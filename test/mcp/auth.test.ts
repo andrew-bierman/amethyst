@@ -1,8 +1,9 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import { LEGACY_TENANT_ID, tenantPrincipalId } from "../../src/auth/tenant.ts";
 import worker, { validateConfiguration } from "../../src/index.ts";
-import { authenticateRequest } from "../../src/mcp/auth.ts";
+import { AGENT_TENANT_HEADER, authenticateRequest } from "../../src/mcp/auth.ts";
 
 let counter = 0;
 
@@ -12,8 +13,13 @@ function freshAgentId(): string {
   return `auth-test-agent-${counter}`;
 }
 
-async function mint(agentId: string): Promise<string> {
-  const result = await env.REGISTRY_DO.getByName("global").mintApiKey(agentId, "test-operator", "test setup");
+async function mint(agentId: string, tenantId = LEGACY_TENANT_ID): Promise<string> {
+  const result = await env.REGISTRY_DO.getByName("global").mintApiKey(
+    agentId,
+    "test-operator",
+    "test setup",
+    tenantId,
+  );
   if (!result.ok || !result.apiKey) throw new Error("credential mint failed");
   return result.apiKey;
 }
@@ -91,11 +97,88 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
       }),
       env,
     );
-    expect(outcome).toEqual({ ok: true, callerAgentId: agentId });
+    expect(outcome).toEqual({ ok: true, callerAgentId: agentId, tenantId: LEGACY_TENANT_ID });
+  });
+
+  it("isolates identical agent labels and keys by validated tenant authority", async () => {
+    const agentId = freshAgentId();
+    const tenantA = "tenant-a";
+    const tenantB = "tenant-b";
+    const keyA = await mint(agentId, tenantA);
+    const keyB = await mint(agentId, tenantB);
+
+    const authenticate = (tenantId: string, key: string) =>
+      authenticateRequest(
+        new Request("https://worker.example/mcp", {
+          headers: {
+            "x-amethyst-agent-id": agentId,
+            [AGENT_TENANT_HEADER]: tenantId,
+            authorization: `Bearer ${key}`,
+          },
+        }),
+        env,
+      );
+
+    expect(await authenticate(tenantA, keyA)).toEqual({
+      ok: true,
+      callerAgentId: await tenantPrincipalId(tenantA, agentId),
+      tenantId: tenantA,
+    });
+    expect(await authenticate(tenantB, keyB)).toEqual({
+      ok: true,
+      callerAgentId: await tenantPrincipalId(tenantB, agentId),
+      tenantId: tenantB,
+    });
+    expect(await authenticate(tenantB, keyA)).toMatchObject({ ok: false });
+    expect(await authenticate(tenantA, keyB)).toMatchObject({ ok: false });
   });
 });
 
 describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
+  it("keeps tenant-owned agent documents isolated through the REST boundary", async () => {
+    const agentId = freshAgentId();
+    const tenantA = `rest-tenant-a-${counter}`;
+    const tenantB = `rest-tenant-b-${counter}`;
+    const keyA = await mint(agentId, tenantA);
+    const keyB = await mint(agentId, tenantB);
+    const request = (tenantId: string, apiKey: string, path: string, init?: RequestInit) =>
+      worker.fetch(
+        new Request(`https://worker.example/api/v1${path}`, {
+          ...init,
+          headers: {
+            "x-amethyst-agent-id": agentId,
+            [AGENT_TENANT_HEADER]: tenantId,
+            authorization: `Bearer ${apiKey}`,
+            ...(init?.body ? { "content-type": "application/json" } : {}),
+          },
+        }),
+        env,
+        createExecutionContext(),
+      );
+
+    const createdA = await request(tenantA, keyA, "/documents", {
+      method: "POST",
+      body: JSON.stringify({ title: "Tenant A plan", operationId: "same-operation" }),
+    });
+    const createdB = await request(tenantB, keyB, "/documents", {
+      method: "POST",
+      body: JSON.stringify({ title: "Tenant B plan", operationId: "same-operation" }),
+    });
+    expect(createdA.status).toBe(201);
+    expect(createdB.status).toBe(201);
+    const docA = (await createdA.json()) as { data: { docId: string } };
+    const docB = (await createdB.json()) as { data: { docId: string } };
+    expect(docA.data.docId).not.toBe(docB.data.docId);
+
+    expect(await (await request(tenantA, keyA, "/documents")).json()).toMatchObject({
+      data: [{ docId: docA.data.docId }],
+    });
+    expect(await (await request(tenantB, keyB, "/documents")).json()).toMatchObject({
+      data: [{ docId: docB.data.docId }],
+    });
+    expect((await request(tenantB, keyB, `/documents/${docA.data.docId}`)).status).toBe(404);
+  });
+
   it("rejects a request with a missing API key with 401, before touching any content DO", async () => {
     const coordinatorSpy = vi.spyOn(env.DOCUMENT_COORDINATOR_DO, "getByName");
     const sectionSpy = vi.spyOn(env.SECTION_DO, "getByName");
@@ -181,7 +264,7 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
         }),
         env,
       );
-      expect(outcome).toEqual({ ok: true, callerAgentId: agentId });
+      expect(outcome).toEqual({ ok: true, callerAgentId: agentId, tenantId: LEGACY_TENANT_ID });
     });
 
     it("does not replace a live credential unless rotation is explicit", async () => {
