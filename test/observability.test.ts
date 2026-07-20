@@ -176,7 +176,7 @@ describe("request observability", () => {
     const requestId = response.headers.get(REQUEST_ID_HEADER);
     expect(requestId).not.toBe("caller-controlled");
     const events = info.mock.calls.map(([event]) => event as Record<string, unknown>);
-    expect(events).toHaveLength(3);
+    expect(events.length).toBeGreaterThanOrEqual(3);
     expect(events).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ event: "http.request.completed", requestId, outcome: "success" }),

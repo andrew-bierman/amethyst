@@ -1,6 +1,7 @@
 import { createAmethystAuth } from "./auth/better-auth.ts";
 import { createAuthEmailDelivery } from "./auth/email.ts";
 import { enforceInvitationResendQuota } from "./auth/invitation-quota.ts";
+import { registerBetaExerciseSchema } from "./beta/telemetry.ts";
 import { getElysiaApi } from "./http/elysia.ts";
 import { handleApiRequest } from "./http/router.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
@@ -178,6 +179,16 @@ async function readReason(request: Request, maxBytes: number): Promise<string | 
   }
 }
 
+async function readJson(request: Request, maxBytes: number): Promise<unknown | "too_large" | undefined> {
+  const body = await readBoundedBody(request, maxBytes);
+  if (!body.ok) return "too_large";
+  try {
+    return JSON.parse(body.text);
+  } catch {
+    return undefined;
+  }
+}
+
 async function handleCredentialMutation(
   request: Request,
   env: Env,
@@ -302,6 +313,47 @@ async function handleRequest(
       return safeError(400, "invalid_pagination", "Cursor and limit are outside the supported range.");
     }
     return Response.json(await env.REGISTRY_DO.getByName(REGISTRY_NAME).listBrowserAudit(cursor, limit));
+  }
+
+  if (url.pathname === "/admin/beta/exercises" && request.method === "POST") {
+    const authorization = authorizeOperator(request, env);
+    if (!authorization.ok) return authorization.response;
+    const body = await readJson(request, maxRequestBytes);
+    if (body === "too_large") {
+      return safeError(413, "request_too_large", "Request exceeds the configured size limit.");
+    }
+    const input = registerBetaExerciseSchema.safeParse(body);
+    if (!input.success) {
+      return safeError(400, "invalid_beta_exercise", "Beta exercise registration is invalid.");
+    }
+    const result = await env.REGISTRY_DO.getByName(REGISTRY_NAME).registerBetaExercise(
+      input.data,
+      authorization.actorId,
+    );
+    if (!result.ok) {
+      const status =
+        result.code === "document_not_found" ? 404 : result.code.includes("capacity") ? 413 : 409;
+      return safeError(status, result.code, "Beta exercise registration could not be completed.");
+    }
+    return Response.json(
+      { exercise: result.exercise },
+      { status: 201, headers: { "cache-control": "no-store" } },
+    );
+  }
+
+  const betaExerciseMatch = /^\/admin\/beta\/exercises\/([^/]+)$/.exec(url.pathname);
+  if (betaExerciseMatch && request.method === "GET") {
+    const authorization = authorizeOperator(request, env);
+    if (!authorization.ok) return authorization.response;
+    let exerciseId: string;
+    try {
+      exerciseId = decodeURIComponent(betaExerciseMatch[1]!);
+    } catch {
+      return safeError(400, "malformed_path_encoding", "Path contains malformed percent encoding.");
+    }
+    const exercise = await env.REGISTRY_DO.getByName(REGISTRY_NAME).getBetaExercise(exerciseId);
+    if (!exercise) return safeError(404, "exercise_not_found", "Beta exercise was not found.");
+    return Response.json({ exercise }, { headers: { "cache-control": "no-store", pragma: "no-cache" } });
   }
 
   if (url.pathname === "/api/v1" || url.pathname.startsWith("/api/v1/")) {

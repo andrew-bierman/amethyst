@@ -1,5 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import { LEGACY_TENANT_ID, type TenantId, tenantIdSchema, tenantPrincipalId } from "../auth/tenant.ts";
+import {
+  BETA_EXERCISE_LIMIT,
+  type BetaExerciseRecord,
+  type RegisterBetaExerciseInput,
+} from "../beta/telemetry.ts";
 import type { DocumentRole } from "../contracts/operations.ts";
 import { base64UrlToBytes, bytesToBase64Url } from "../shared/base64.ts";
 import { timingSafeEqual } from "../shared/timing-safe-equal.ts";
@@ -163,6 +168,10 @@ interface RegistryState {
       nextAttemptAt?: number;
     }
   >;
+  /** Operator-registered beta exercises; product events corroborate the facilitator ledger. */
+  betaExercises: Record<string, BetaExerciseRecord>;
+  /** A document belongs to at most one active beta exercise. */
+  betaExerciseByDocument: Record<string, string>;
 }
 
 export const STORAGE_KEY = "registry-state";
@@ -191,6 +200,8 @@ function emptyState(): RegistryState {
     browserSessions: {},
     browserAudit: [],
     realtimeClosures: {},
+    betaExercises: {},
+    betaExerciseByDocument: {},
   };
 }
 
@@ -817,6 +828,50 @@ export class RegistryDurableObject extends DurableObject<Env> {
     state.documentTenants[docId] = tenantId;
     this.#recordCollaborator(state, docId, creatorAgentId);
     await this.#persist(state);
+  }
+
+  async registerBetaExercise(
+    input: RegisterBetaExerciseInput,
+    registeredBy: string,
+  ): Promise<{ ok: true; exercise: BetaExerciseRecord } | { ok: false; code: string }> {
+    const state = await this.#getState();
+    const coordinator = this.env.DOCUMENT_COORDINATOR_DO.getByName(input.documentId);
+    if (!(await coordinator.hasDocumentAuthority()) || (await coordinator.getTenantId()) !== input.tenantId) {
+      return { ok: false, code: "document_not_found" };
+    }
+    const existing = Object.hasOwn(state.betaExercises, input.exerciseId)
+      ? state.betaExercises[input.exerciseId]
+      : undefined;
+    if (existing) {
+      const same =
+        existing.tenantId === input.tenantId &&
+        existing.documentId === input.documentId &&
+        existing.leadId === input.leadId &&
+        existing.startedAt === input.startedAt;
+      return same ? { ok: true, exercise: existing } : { ok: false, code: "exercise_conflict" };
+    }
+    if (Object.hasOwn(state.betaExerciseByDocument, input.documentId)) {
+      return { ok: false, code: "document_already_registered" };
+    }
+    if (Object.keys(state.betaExercises).length >= BETA_EXERCISE_LIMIT) {
+      return { ok: false, code: "exercise_capacity_exceeded" };
+    }
+    const exercise: BetaExerciseRecord = {
+      ...input,
+      registeredAt: new Date().toISOString(),
+      registeredBy,
+      events: [],
+      technicalActivationCandidate: false,
+    };
+    state.betaExercises[input.exerciseId] = exercise;
+    state.betaExerciseByDocument[input.documentId] = input.exerciseId;
+    await this.#persist(state);
+    return { ok: true, exercise };
+  }
+
+  async getBetaExercise(exerciseId: string): Promise<BetaExerciseRecord | undefined> {
+    const state = await this.#getState();
+    return Object.hasOwn(state.betaExercises, exerciseId) ? state.betaExercises[exerciseId] : undefined;
   }
 
   /**

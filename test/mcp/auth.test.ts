@@ -543,5 +543,62 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
         registrySpy.mockRestore();
       }
     });
+
+    it("registers and exports beta exercises only through the operator plane", async () => {
+      const documentId = `beta-${crypto.randomUUID()}`;
+      await env.DOCUMENT_COORDINATOR_DO.getByName(documentId).initializeDocument("Private beta", "lead");
+      await env.REGISTRY_DO.getByName("global").registerDocument(documentId, "Private beta", "lead");
+      const payload = {
+        exerciseId: `exercise-${crypto.randomUUID()}`,
+        tenantId: LEGACY_TENANT_ID,
+        documentId,
+        leadId: "lead",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      };
+      const unauthorized = await worker.fetch(
+        new Request("https://worker.example/admin/beta/exercises", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(unauthorized.status).toBe(401);
+
+      const headers = {
+        "content-type": "application/json",
+        "x-amethyst-admin-secret": env.ADMIN_SECRET,
+        "x-amethyst-operator-id": "beta-facilitator",
+      };
+      const registered = await worker.fetch(
+        new Request("https://worker.example/admin/beta/exercises", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(registered.status).toBe(201);
+      expect(registered.headers.get("cache-control")).toBe("no-store");
+      expect(await registered.json()).toMatchObject({
+        exercise: {
+          ...payload,
+          events: [],
+          registeredBy: "beta-facilitator",
+          technicalActivationCandidate: false,
+        },
+      });
+
+      const exported = await worker.fetch(
+        new Request(`https://worker.example/admin/beta/exercises/${payload.exerciseId}`, { headers }),
+        env,
+        createExecutionContext(),
+      );
+      expect(exported.status).toBe(200);
+      expect(exported.headers.get("cache-control")).toBe("no-store");
+      expect(await exported.json()).toMatchObject({ exercise: { exerciseId: payload.exerciseId } });
+    });
   });
 });

@@ -628,4 +628,105 @@ describe("RegistryDurableObject (U7 gap-resolution)", () => {
       expect(final.nextCursor).toBeUndefined();
     });
   });
+
+  describe("beta exercise telemetry", () => {
+    it("registers an existing tenant document idempotently and exports an empty evidence record", async () => {
+      const registry = freshRegistry();
+      await env.DOCUMENT_COORDINATOR_DO.getByName("beta-doc").initializeDocument("Beta", "lead");
+      await registry.registerDocument("beta-doc", "Beta", "lead");
+      const input = {
+        exerciseId: "exercise-1",
+        tenantId: LEGACY_TENANT_ID,
+        documentId: "beta-doc",
+        leadId: "lead",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      };
+
+      const first = await registry.registerBetaExercise(input, "facilitator-a");
+      const replay = await registry.registerBetaExercise(input, "facilitator-b");
+      expect(first.ok).toBe(true);
+      expect(replay).toEqual(first);
+      expect(await registry.getBetaExercise(input.exerciseId)).toMatchObject({
+        ...input,
+        events: [],
+        registeredBy: "facilitator-a",
+        technicalActivationCandidate: false,
+      });
+    });
+
+    it("rejects unknown documents and conflicting exercise associations", async () => {
+      const registry = freshRegistry();
+      const base = {
+        exerciseId: "exercise-1",
+        tenantId: LEGACY_TENANT_ID,
+        documentId: "missing",
+        leadId: "lead",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      };
+      expect(await registry.registerBetaExercise(base, "facilitator")).toEqual({
+        ok: false,
+        code: "document_not_found",
+      });
+
+      await env.DOCUMENT_COORDINATOR_DO.getByName("beta-doc").initializeDocument("Beta", "lead");
+      await registry.registerDocument("beta-doc", "Beta", "lead");
+      expect(
+        await registry.registerBetaExercise({ ...base, documentId: "beta-doc" }, "facilitator"),
+      ).toMatchObject({ ok: true });
+      expect(
+        await registry.registerBetaExercise(
+          { ...base, exerciseId: "exercise-2", documentId: "beta-doc" },
+          "facilitator",
+        ),
+      ).toEqual({ ok: false, code: "document_already_registered" });
+      expect(
+        await registry.registerBetaExercise(
+          { ...base, documentId: "beta-doc", leadId: "other" },
+          "facilitator",
+        ),
+      ).toEqual({
+        ok: false,
+        code: "exercise_conflict",
+      });
+    });
+
+    it("uses coordinator authority rather than a stale registry projection", async () => {
+      const registry = freshRegistry();
+      await registry.registerDocument("orphan", "Orphan", "lead");
+      const input = {
+        exerciseId: "exercise-authority",
+        tenantId: LEGACY_TENANT_ID,
+        documentId: "orphan",
+        leadId: "lead",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      };
+      expect(await registry.registerBetaExercise(input, "facilitator")).toEqual({
+        ok: false,
+        code: "document_not_found",
+      });
+
+      await env.DOCUMENT_COORDINATOR_DO.getByName("authoritative").initializeDocument("Real", "lead");
+      expect(
+        await registry.registerBetaExercise(
+          { ...input, exerciseId: "exercise-real", documentId: "authoritative" },
+          "facilitator",
+        ),
+      ).toMatchObject({ ok: true });
+    });
+
+    it("treats prototype-named exercise and document identifiers as ordinary owned keys", async () => {
+      const registry = freshRegistry();
+      await env.DOCUMENT_COORDINATOR_DO.getByName("constructor").initializeDocument("Prototype", "lead");
+      const input = {
+        exerciseId: "toString",
+        tenantId: LEGACY_TENANT_ID,
+        documentId: "constructor",
+        leadId: "lead",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      };
+      expect(await registry.getBetaExercise("constructor")).toBeUndefined();
+      expect(await registry.registerBetaExercise(input, "facilitator")).toMatchObject({ ok: true });
+      expect(await registry.getBetaExercise("toString")).toMatchObject({ exerciseId: "toString" });
+    });
+  });
 });

@@ -565,6 +565,11 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     return (await this.#getState()).tenantId;
   }
 
+  /** Operator-plane existence proof; unlike the registry projection, this is authoritative. */
+  async hasDocumentAuthority(): Promise<boolean> {
+    return (await this.#getState()).collaborators.length > 0;
+  }
+
   async getRole(callerAgentId: string): Promise<DocumentRole> {
     const state = await this.#getState();
     return this.#role(state, callerAgentId);
