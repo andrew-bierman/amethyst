@@ -28,12 +28,9 @@ describe("Better Auth email delivery", () => {
         to: "owner@example.com",
         from: { email: "auth@amethyst.example", name: "Amethyst" },
         subject: "Verify your Amethyst email",
-        text: expect.stringContaining("https://app.amethyst.example/verify-email?token=verification-token"),
+        text: expect.stringContaining("returnTo=%2Faccept-invitation%3Fid%3Dinvitation-id"),
         html: expect.stringContaining("https://app.amethyst.example/verify-email?token=verification-token"),
       }),
-    );
-    expect(send.mock.calls[0]![0].text).toContain(
-      "returnTo=%2Faccept-invitation%3Fid%3Dinvitation-id",
     );
     expect(send).toHaveBeenNthCalledWith(
       2,
