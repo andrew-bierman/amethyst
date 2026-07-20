@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { verificationToken } from "../features/auth/input";
+import { safeReturnTo, verificationToken } from "../features/auth/input";
 import { humanAuthRequest } from "../server/human-auth.server";
 
 const requiredText = (value: unknown, field: string, maxLength: number) => {
@@ -81,10 +81,11 @@ function parseOrganization(value: unknown): HumanOrganization {
 }
 
 export const signUpFn = createServerFn({ method: "POST" })
-  .validator((data: { name: string; email: string; password: string }) => ({
+  .validator((data: { name: string; email: string; password: string; returnTo?: string }) => ({
     name: requiredText(data.name, "Name", 100),
     email: email(data.email),
     password: password(data.password),
+    callbackURL: safeReturnTo(data.returnTo),
   }))
   .handler(async ({ data }) => {
     await humanAuthRequest({ endpoint: "/sign-up/email", method: "POST", body: data });

@@ -13,7 +13,7 @@ describe("Better Auth email delivery", () => {
     await delivery.sendVerificationEmail({
       user: { email: "owner@example.com" },
       token: "verification-token",
-      url: "https://api.amethyst.example/api/auth/verify-email?token=verification-token",
+      url: "https://api.amethyst.example/api/auth/verify-email?token=verification-token&callbackURL=%2Faccept-invitation%3Fid%3Dinvitation-id",
     });
     await delivery.sendOrganizationInvitation({
       id: "invitation-id",
@@ -31,6 +31,9 @@ describe("Better Auth email delivery", () => {
         text: expect.stringContaining("https://app.amethyst.example/verify-email?token=verification-token"),
         html: expect.stringContaining("https://app.amethyst.example/verify-email?token=verification-token"),
       }),
+    );
+    expect(send.mock.calls[0]![0].text).toContain(
+      "returnTo=%2Faccept-invitation%3Fid%3Dinvitation-id",
     );
     expect(send).toHaveBeenNthCalledWith(
       2,

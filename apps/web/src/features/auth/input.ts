@@ -5,3 +5,12 @@ export function verificationToken(value: unknown): string {
   if (!/^[A-Za-z0-9._~-]+$/.test(value)) throw new Error("Verification token is invalid.");
   return value;
 }
+
+export function safeReturnTo(value: unknown): string {
+  return typeof value === "string" &&
+    value.startsWith("/") &&
+    !value.startsWith("//") &&
+    !value.includes("\\")
+    ? value
+    : "/organizations";
+}

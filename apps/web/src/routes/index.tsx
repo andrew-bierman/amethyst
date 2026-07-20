@@ -22,7 +22,9 @@ function Welcome() {
         <Link to="/sign-in" search={{ returnTo: "/organizations" }}>
           Sign in
         </Link>
-        <Link to="/sign-up">Create invited account</Link>
+        <Link to="/sign-up" search={{ returnTo: "/organizations" }}>
+          Create invited account
+        </Link>
       </nav>
       <form
         className="invite"

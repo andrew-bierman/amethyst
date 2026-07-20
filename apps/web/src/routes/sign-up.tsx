@@ -2,10 +2,15 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { signUpFn } from "../functions/human-auth.functions";
+import { safeReturnTo } from "../features/auth/input";
 
-export const Route = createFileRoute("/sign-up")({ component: SignUp });
+export const Route = createFileRoute("/sign-up")({
+  validateSearch: (search: Record<string, unknown>) => ({ returnTo: safeReturnTo(search.returnTo) }),
+  component: SignUp,
+});
 
 function SignUp() {
+  const { returnTo } = Route.useSearch();
   const signUp = useServerFn(signUpFn);
   const [error, setError] = useState("");
   const [submittedEmail, setSubmittedEmail] = useState("");
@@ -46,6 +51,7 @@ function SignUp() {
                       name: String(form.get("name") ?? ""),
                       email,
                       password: String(form.get("password") ?? ""),
+                      returnTo,
                     },
                   });
                   setSubmittedEmail(email);
@@ -87,7 +93,7 @@ function SignUp() {
         )}
         <p className="auth-switch">
           Already verified?{" "}
-          <Link to="/sign-in" search={{ returnTo: "/organizations" }}>
+          <Link to="/sign-in" search={{ returnTo }}>
             Sign in
           </Link>
         </p>

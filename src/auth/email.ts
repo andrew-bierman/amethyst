@@ -17,6 +17,13 @@ function normalizeOrigin(origin: string): string {
   return parsed.origin;
 }
 
+function verificationReturnTo(url: string): string {
+  const callbackURL = new URL(url).searchParams.get("callbackURL");
+  return callbackURL?.startsWith("/") && !callbackURL.startsWith("//") && !callbackURL.includes("\\")
+    ? callbackURL
+    : "/organizations";
+}
+
 export function createAuthEmailDelivery(email: SendEmail, from: string, applicationOrigin: string) {
   const sender = from.trim();
   if (!sender) throw new Error("Amethyst auth email sender is required.");
@@ -24,7 +31,7 @@ export function createAuthEmailDelivery(email: SendEmail, from: string, applicat
 
   return {
     async sendVerificationEmail(message: VerificationEmail): Promise<void> {
-      const verificationUrl = `${appOrigin}/verify-email?token=${encodeURIComponent(message.token)}`;
+      const verificationUrl = `${appOrigin}/verify-email?token=${encodeURIComponent(message.token)}&returnTo=${encodeURIComponent(verificationReturnTo(message.url))}`;
       await email.send({
         to: message.user.email,
         from: { email: sender, name: "Amethyst" },

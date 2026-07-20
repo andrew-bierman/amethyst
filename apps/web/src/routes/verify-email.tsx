@@ -2,16 +2,18 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { verifyEmailFn } from "../functions/human-auth.functions";
+import { safeReturnTo } from "../features/auth/input";
 
 export const Route = createFileRoute("/verify-email")({
   validateSearch: (search: Record<string, unknown>) => ({
     token: typeof search.token === "string" ? search.token : "",
+    returnTo: safeReturnTo(search.returnTo),
   }),
   component: VerifyEmail,
 });
 
 function VerifyEmail() {
-  const { token } = Route.useSearch();
+  const { token, returnTo } = Route.useSearch();
   const verify = useServerFn(verifyEmailFn);
   const [state, setState] = useState<"ready" | "busy" | "verified" | "error">(token ? "ready" : "error");
 
@@ -26,7 +28,7 @@ function VerifyEmail() {
         {state === "verified" ? (
           <div className="notice" role="status">
             <p>Your email is verified. You can now sign in.</p>
-            <Link className="button-link" to="/sign-in" search={{ returnTo: "/organizations" }}>
+            <Link className="button-link" to="/sign-in" search={{ returnTo }}>
               Continue to sign in
             </Link>
           </div>
