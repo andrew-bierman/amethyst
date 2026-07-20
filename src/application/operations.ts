@@ -125,6 +125,7 @@ export class AmethystApplication {
         Date.now() + expiresInSeconds * 1000,
         caller.principalId,
         this.env.AMETHYST_ENV,
+        caller.tenantId,
       );
       if (!result.ok) {
         throw new ApplicationError("limit_exceeded", "Browser credential capacity is exhausted.");

@@ -1,7 +1,6 @@
 import { ApplicationError } from "../application/errors.ts";
 import { AmethystApplication, apiKeyCaller } from "../application/operations.ts";
 import { resolveHumanSession } from "../auth/human-session.ts";
-import { LEGACY_TENANT_ID } from "../auth/tenant.ts";
 import type { CallerContext } from "../contracts/operations.ts";
 import { exchangeBrowserInviteInputSchema } from "../contracts/operations.ts";
 import { authenticateRequest } from "../mcp/auth.ts";
@@ -117,7 +116,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     );
     if (!session.ok) return jsonError(401, "unauthorized", "Valid browser session is required.");
     caller = {
-      tenantId: LEGACY_TENANT_ID,
+      tenantId: session.tenantId,
       principalId: session.principalId,
       authentication: "browser-session",
       sessionId: session.sessionId,

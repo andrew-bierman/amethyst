@@ -65,6 +65,7 @@ interface BrowserInvite {
   createdBy: string;
   usedAt?: number;
   pendingBrowserPrincipalId?: string;
+  tenantId: TenantId;
 }
 
 interface BrowserSession {
@@ -79,6 +80,7 @@ interface BrowserSession {
   environment: Env["AMETHYST_ENV"];
   expiresAt: number;
   revokedAt?: number;
+  tenantId: TenantId;
 }
 
 export interface BrowserAuditEvent {
@@ -106,6 +108,7 @@ export type InviteExchangeResult =
       docId: string;
       role: "editor" | "viewer";
       expiresAt: number;
+      tenantId: TenantId;
     }
   | { ok: false; code: "invalid_invite" | "retryable_exchange" };
 
@@ -256,6 +259,18 @@ export class RegistryDurableObject extends DurableObject<Env> {
           migrated = true;
         }
       }
+      for (const invite of Object.values(this.#state.browserInvites)) {
+        if (!invite.tenantId) {
+          invite.tenantId = LEGACY_TENANT_ID;
+          migrated = true;
+        }
+      }
+      for (const session of Object.values(this.#state.browserSessions)) {
+        if (!session.tenantId) {
+          session.tenantId = LEGACY_TENANT_ID;
+          migrated = true;
+        }
+      }
       if (migrated) await ctx.storage.put(STORAGE_KEY, this.#state);
     });
   }
@@ -305,9 +320,11 @@ export class RegistryDurableObject extends DurableObject<Env> {
     expiresAt: number,
     actorId: string,
     environment: Env["AMETHYST_ENV"],
+    tenantId: TenantId = LEGACY_TENANT_ID,
   ): Promise<
     { ok: true; inviteToken: string; expiresAt: number } | { ok: false; code: "capacity_exceeded" }
   > {
+    const inviteTenantId = tenantIdSchema.parse(tenantId);
     return this.#serializeCredentialMutation(async () => {
       const state = await this.#getState();
       this.#pruneBrowserRecords(state, Date.now());
@@ -344,6 +361,7 @@ export class RegistryDurableObject extends DurableObject<Env> {
         environment,
         expiresAt,
         createdBy: actorId,
+        tenantId: inviteTenantId,
       };
       this.#browserAudit(state, {
         action: "invite_created",
@@ -420,7 +438,11 @@ export class RegistryDurableObject extends DurableObject<Env> {
       }
       // An invite authenticates a fresh browser-only identity scoped to one
       // document. It can never impersonate an existing API-key principal.
-      const browserPrincipalId = `browser:${invite.inviteId}`;
+      const browserSubject = `browser:${invite.inviteId}`;
+      const browserPrincipalId =
+        invite.tenantId === LEGACY_TENANT_ID
+          ? browserSubject
+          : await tenantPrincipalId(invite.tenantId, browserSubject);
       invite.pendingBrowserPrincipalId = browserPrincipalId;
       await this.#persist(state);
       try {
@@ -470,6 +492,7 @@ export class RegistryDurableObject extends DurableObject<Env> {
         sponsorId: invite.createdBy,
         environment,
         expiresAt: Math.min(sessionExpiresAt, Date.now() + 8 * 60 * 60 * 1000),
+        tenantId: invite.tenantId,
       };
       this.#browserAudit(state, {
         action: "invite_exchanged",
@@ -489,6 +512,7 @@ export class RegistryDurableObject extends DurableObject<Env> {
         docId: invite.docId,
         role: invite.role,
         expiresAt: stored.expiresAt,
+        tenantId: invite.tenantId,
       };
     });
   }
@@ -497,7 +521,9 @@ export class RegistryDurableObject extends DurableObject<Env> {
     token: string,
     environment: Env["AMETHYST_ENV"],
     csrfToken?: string,
-  ): Promise<{ ok: true; principalId: string; sessionId: string; docId: string } | { ok: false }> {
+  ): Promise<
+    { ok: true; principalId: string; sessionId: string; docId: string; tenantId: TenantId } | { ok: false }
+  > {
     const state = await this.#getState();
     const [sessionId, secret] = token.split(".", 2);
     const session = sessionId ? state.browserSessions[sessionId] : undefined;
@@ -512,7 +538,13 @@ export class RegistryDurableObject extends DurableObject<Env> {
       return { ok: false };
     if (csrfToken !== undefined && !(await this.#matches(session.csrfSalt, session.csrfHash, csrfToken)))
       return { ok: false };
-    return { ok: true, principalId: session.principalId, sessionId: session.sessionId, docId: session.docId };
+    return {
+      ok: true,
+      principalId: session.principalId,
+      sessionId: session.sessionId,
+      docId: session.docId,
+      tenantId: session.tenantId,
+    };
   }
 
   #pruneBrowserRecords(state: RegistryState, now: number): void {

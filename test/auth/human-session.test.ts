@@ -49,7 +49,39 @@ describe("human tenant sessions", () => {
     );
 
     expect(created.status).toBe(201);
-    expect(await created.json()).toMatchObject({ data: { title: "Tenant PRD" } });
+    const createdBody = (await created.json()) as { data: { docId: string; title: string } };
+    expect(createdBody).toMatchObject({ data: { title: "Tenant PRD" } });
+
+    const invitation = await worker.fetch(
+      new Request(`https://amethyst.test/api/v1/documents/${createdBody.data.docId}/browser-invites`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ principalId: "product-lead", role: "viewer", expiresInSeconds: 300 }),
+      }),
+      env,
+      createExecutionContext(),
+    );
+    expect(invitation.status).toBe(201);
+    const invitationBody = (await invitation.json()) as { data: { inviteToken: string } };
+    const exchange = await worker.fetch(
+      new Request("https://amethyst.test/api/v1/browser/invites/exchange", {
+        method: "POST",
+        headers: { origin: "https://amethyst.test", "content-type": "application/json" },
+        body: JSON.stringify({ inviteToken: invitationBody.data.inviteToken }),
+      }),
+      env,
+      createExecutionContext(),
+    );
+    expect(exchange.status).toBe(201);
+    const browserCookie = exchange.headers.get("set-cookie")?.split(";", 1)[0];
+    const browserRead = await worker.fetch(
+      new Request(`https://amethyst.test/api/v1/documents/${createdBody.data.docId}`, {
+        headers: { cookie: browserCookie ?? "" },
+      }),
+      env,
+      createExecutionContext(),
+    );
+    expect(browserRead.status).toBe(200);
 
     await env
       .AUTH_DB!.prepare('DELETE FROM "member" WHERE "organizationId" = ? AND "userId" = ?')

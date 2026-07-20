@@ -67,6 +67,33 @@ describe("RegistryDurableObject (U7 gap-resolution)", () => {
   });
 
   describe("browser credential retention", () => {
+    it("migrates legacy browser invitations into the reserved tenant", async () => {
+      const registry = freshRegistry();
+      const docId = `legacy-browser-${counter}`;
+      await env.DOCUMENT_COORDINATOR_DO.getByName(docId).initializeDocument("Legacy", "owner");
+      const invite = await registry.createBrowserInvite(
+        docId,
+        "person",
+        "viewer",
+        Date.now() + 60_000,
+        "owner",
+        "local",
+      );
+      if (!invite.ok) throw new Error("invite setup failed");
+      await runInDurableObject(registry, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          browserInvites: Record<string, { tenantId?: string }>;
+        };
+        const inviteId = invite.inviteToken.split(".", 1)[0]!;
+        delete stored.browserInvites[inviteId]!.tenantId;
+        await state.storage.put(STORAGE_KEY, stored);
+      });
+
+      await evictDurableObject(registry);
+      const exchange = await registry.exchangeBrowserInvite(invite.inviteToken, "local", Date.now() + 60_000);
+      expect(exchange).toMatchObject({ ok: true, tenantId: LEGACY_TENANT_ID });
+    });
+
     it("retries idempotently after a post-coordinator grant failure", async () => {
       const registry = freshRegistry();
       const docId = `retry-doc-${counter}`;
