@@ -61,6 +61,8 @@ export interface CallerContext {
   documentScope?: string;
   /** Server-generated request correlation metadata; never accepted from public input. */
   requestId?: string;
+  /** Diagnostic transport attribution; never used for authorization. */
+  surface?: "web" | "mcp" | "rest" | "sdk";
 }
 
 export { tenantIdSchema };

@@ -33,6 +33,7 @@ The required source of truth is the versioned facilitator event ledger in `event
 `leadId` and `participantId` are exercise-scoped pseudonyms from the consented facilitator manifest. They are evidence labels, not authenticated document principals and never grant document authority.
 
 `surface` is one of `web`, `mcp`, `rest`, or `sdk`. A surface counts only after it persists or reads authoritative shared state; opening a page or listing MCP tools does not count as contribution.
+Surface attribution is diagnostic and corroborative: SDK identification is a client header, not a security boundary or final activation verdict.
 
 ## Derived metrics
 

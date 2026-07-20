@@ -728,5 +728,67 @@ describe("RegistryDurableObject (U7 gap-resolution)", () => {
       expect(await registry.registerBetaExercise(input, "facilitator")).toMatchObject({ ok: true });
       expect(await registry.getBetaExercise("toString")).toMatchObject({ exerciseId: "toString" });
     });
+
+    it("deduplicates durable contributions and derives a two-participant, two-surface candidate", async () => {
+      const registry = freshRegistry();
+      await env.DOCUMENT_COORDINATOR_DO.getByName("activation-doc").initializeDocument("Beta", "lead");
+      await registry.registerBetaExercise(
+        {
+          exerciseId: "activation-exercise",
+          tenantId: LEGACY_TENANT_ID,
+          documentId: "activation-doc",
+          leadId: "lead-label",
+          startedAt: "2026-07-19T20:00:00.000Z",
+        },
+        "facilitator",
+      );
+      const first = {
+        tenantId: LEGACY_TENANT_ID,
+        documentId: "activation-doc",
+        principalId: "principal-a",
+        surface: "web" as const,
+        sectionId: "scope",
+        documentRevision: 4,
+      };
+      expect(await registry.recordBetaContribution(first)).toEqual({ recorded: true });
+      expect(await registry.recordBetaContribution(first)).toEqual({ recorded: false });
+      expect(await registry.getBetaExercise("activation-exercise")).toMatchObject({
+        events: [
+          expect.objectContaining({
+            participantId: expect.stringMatching(/^participant_/),
+            surface: first.surface,
+            sectionId: first.sectionId,
+            documentRevision: first.documentRevision,
+          }),
+        ],
+        technicalActivationCandidate: false,
+      });
+
+      expect(
+        await registry.recordBetaContribution({
+          ...first,
+          principalId: "principal-b",
+          surface: "mcp",
+          documentRevision: 5,
+        }),
+      ).toEqual({ recorded: true });
+      expect(await registry.getBetaExercise("activation-exercise")).toMatchObject({
+        technicalActivationCandidate: true,
+      });
+    });
+
+    it("does not associate unregistered documents or mismatched tenants", async () => {
+      const registry = freshRegistry();
+      expect(
+        await registry.recordBetaContribution({
+          tenantId: LEGACY_TENANT_ID,
+          documentId: "unregistered",
+          principalId: "principal",
+          surface: "rest",
+          sectionId: "scope",
+          documentRevision: 1,
+        }),
+      ).toEqual({ recorded: false });
+    });
   });
 });

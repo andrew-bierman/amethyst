@@ -125,6 +125,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       sessionId: session.sessionId,
       documentScope: session.docId,
       requestId,
+      surface: "web",
     };
     if (url.pathname === `${API_PREFIX}/browser/session/logout` && request.method === "POST") {
       await env.REGISTRY_DO.getByName("global").revokeBrowserSession(cookieToken, env.AMETHYST_ENV);
@@ -143,11 +144,16 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       return jsonError(403, "tenant_required", "An active organization membership is required.");
     }
     if (humanSession.kind === "active") {
-      caller = { ...humanSession.caller, requestId };
+      caller = { ...humanSession.caller, requestId, surface: "web" };
     } else {
       const auth = await authenticateRequest(request, env);
       if (!auth.ok) return jsonError(401, "unauthorized", "Valid API credentials are required.");
-      caller = apiKeyCaller(auth.callerAgentId, auth.tenantId, requestId);
+      caller = apiKeyCaller(
+        auth.callerAgentId,
+        auth.tenantId,
+        requestId,
+        request.headers.get("x-amethyst-client") === "sdk" ? "sdk" : "rest",
+      );
     }
   }
   const app = new AmethystApplication(env);

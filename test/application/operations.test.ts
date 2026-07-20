@@ -6,6 +6,7 @@ import {
   apiKeyCaller,
   deterministicDocumentId,
 } from "../../src/application/operations.ts";
+import { LEGACY_TENANT_ID } from "../../src/auth/tenant.ts";
 import { ROLE_CAPABILITIES } from "../../src/contracts/operations.ts";
 import type { Env } from "../../src/types.ts";
 import { expectRejection } from "../support/expect-rejection.ts";
@@ -22,6 +23,83 @@ function createInput(title: string) {
 }
 
 describe("transport-neutral application operations", () => {
+  it("corroborates applied edits for registered beta exercises", async () => {
+    const app = new AmethystApplication(env);
+    const owner = apiKeyCaller(`beta-owner-${sequence++}`, LEGACY_TENANT_ID, undefined, "sdk");
+    const doc = await app.createDocument(createInput("Measured collaboration"), owner);
+    const section = await app.createSection({ docId: doc.docId, title: "Scope" }, owner);
+    const registry = env.REGISTRY_DO.getByName("global");
+    await registry.registerBetaExercise(
+      {
+        exerciseId: `app-exercise-${sequence++}`,
+        tenantId: owner.tenantId,
+        documentId: doc.docId,
+        leadId: "lead-label",
+        startedAt: "2026-07-19T20:00:00.000Z",
+      },
+      "facilitator",
+    );
+    const baseline = await app.readSection({ docId: doc.docId, sectionId: section.sectionId }, owner);
+    await app.updateSection(
+      {
+        docId: doc.docId,
+        sectionId: section.sectionId,
+        markdown: "# Durable contribution",
+        baseVersion: baseline.baseVersion,
+      },
+      owner,
+    );
+
+    const exercise = await registry.getBetaExercise(`app-exercise-${sequence - 1}`);
+    expect(exercise?.events).toEqual([
+      expect.objectContaining({
+        participantId: expect.stringMatching(/^participant_/),
+        surface: "sdk",
+        sectionId: section.sectionId,
+      }),
+    ]);
+  });
+
+  it("keeps an applied edit successful when corroborative telemetry fails", async () => {
+    const app = new AmethystApplication(env);
+    const owner = apiKeyCaller(
+      `beta-failure-owner-${sequence++}`,
+      LEGACY_TENANT_ID,
+      "telemetry-request",
+      "rest",
+    );
+    const doc = await app.createDocument(createInput("Telemetry isolation"), owner);
+    const section = await app.createSection({ docId: doc.docId, title: "Scope" }, owner);
+    const baseline = await app.readSection({ docId: doc.docId, sectionId: section.sectionId }, owner);
+    const registry = env.REGISTRY_DO.getByName("global");
+    const registryLookup = vi.spyOn(env.REGISTRY_DO, "getByName").mockReturnValue(registry);
+    const capture = vi.spyOn(registry, "recordBetaContribution").mockRejectedValueOnce(new Error("offline"));
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const result = await app.updateSection(
+        {
+          docId: doc.docId,
+          sectionId: section.sectionId,
+          markdown: "Persist despite telemetry",
+          baseVersion: baseline.baseVersion,
+        },
+        owner,
+      );
+      expect(result.status).toBe("applied");
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "beta.telemetry_capture",
+          outcome: "failed",
+          requestId: "telemetry-request",
+        }),
+      );
+    } finally {
+      capture.mockRestore();
+      registryLookup.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   it("fails document mutations closed while preserving reads and access reduction", async () => {
     const owner = caller("kill-switch-owner");
     const collaborator = caller("kill-switch-collaborator");

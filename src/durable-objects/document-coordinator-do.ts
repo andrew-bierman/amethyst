@@ -570,6 +570,13 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     return (await this.#getState()).collaborators.length > 0;
   }
 
+  /** Current durable document event revision for telemetry corroboration. */
+  async getEventCursor(callerAgentId: string): Promise<number> {
+    const state = await this.#getState();
+    this.#assertCapability(state, callerAgentId, "document:read");
+    return state.eventCursor;
+  }
+
   async getRole(callerAgentId: string): Promise<DocumentRole> {
     const state = await this.#getState();
     return this.#role(state, callerAgentId);

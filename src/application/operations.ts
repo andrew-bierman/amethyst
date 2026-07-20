@@ -19,6 +19,7 @@ import type { DocumentEventBatch } from "../durable-objects/document-coordinator
 import type { DocumentRegistryEntry } from "../durable-objects/registry-do.ts";
 import type { ChangeNotification } from "../durable-objects/section-do.ts";
 import { sectionDoName } from "../durable-objects/section-routing.ts";
+import { logBetaTelemetryCaptureFailure } from "../observability.ts";
 import { bytesToBase64Url } from "../shared/base64.ts";
 import type { Env } from "../types.ts";
 import { ApplicationError, executeApplicationOperation } from "./errors.ts";
@@ -272,13 +273,30 @@ export class AmethystApplication {
     return executeApplicationOperation(async () => {
       this.#requireWritesEnabled();
       const { docId, sectionId, markdown, baseVersion } = updateSectionInputSchema.parse(input);
-      const result = await (await this.#document(docId, caller)).updateSectionContent(
+      const coordinator = await this.#document(docId, caller);
+      const result = await coordinator.updateSectionContent(
         sectionId,
         markdown,
         baseVersion,
         caller.principalId,
         caller.requestId,
       );
+      if (result.status === "applied") {
+        try {
+          await this.env.REGISTRY_DO.getByName(REGISTRY_NAME).recordBetaContribution({
+            tenantId: caller.tenantId,
+            documentId: docId,
+            principalId: caller.principalId,
+            surface: caller.surface ?? "rest",
+            sectionId,
+            documentRevision: await coordinator.getEventCursor(caller.principalId),
+          });
+        } catch {
+          // Corroborative evidence must never turn a persisted edit into an
+          // apparent failure that callers may retry.
+          logBetaTelemetryCaptureFailure(caller.requestId);
+        }
+      }
       return result;
     });
   }
@@ -358,8 +376,9 @@ export function apiKeyCaller(
   principalId: string,
   tenantId: TenantId = LEGACY_TENANT_ID,
   requestId?: string,
+  surface: CallerContext["surface"] = "rest",
 ): CallerContext {
-  return { tenantId, principalId, authentication: "api-key", requestId };
+  return { tenantId, principalId, authentication: "api-key", requestId, surface };
 }
 
 export async function deterministicDocumentId(

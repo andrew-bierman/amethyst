@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { LEGACY_TENANT_ID, type TenantId, tenantIdSchema, tenantPrincipalId } from "../auth/tenant.ts";
 import {
+  BETA_EVENTS_PER_EXERCISE_LIMIT,
   BETA_EXERCISE_LIMIT,
+  type BetaContributionEvent,
   type BetaExerciseRecord,
   type RegisterBetaExerciseInput,
 } from "../beta/telemetry.ts";
@@ -213,6 +215,12 @@ function credentialStorageKey(agentId: string, tenantId: TenantId): string {
 
 async function credentialPrincipalId(agentId: string, tenantId: TenantId): Promise<string> {
   return tenantId === LEGACY_TENANT_ID ? agentId : tenantPrincipalId(tenantId, agentId);
+}
+
+async function betaParticipantId(exerciseId: string, principalId: string): Promise<string> {
+  const material = new TextEncoder().encode(`${exerciseId.length}:${exerciseId}${principalId}`);
+  const digest = await crypto.subtle.digest("SHA-256", material);
+  return `participant_${bytesToBase64Url(new Uint8Array(digest))}`;
 }
 
 /** SHA-256(salt || utf8(key)), base64url-encoded. Workers-native (`crypto.subtle`) -- no Node-only crypto dependency (per the task's constraint that this must run in workerd). */
@@ -872,6 +880,53 @@ export class RegistryDurableObject extends DurableObject<Env> {
   async getBetaExercise(exerciseId: string): Promise<BetaExerciseRecord | undefined> {
     const state = await this.#getState();
     return Object.hasOwn(state.betaExercises, exerciseId) ? state.betaExercises[exerciseId] : undefined;
+  }
+
+  async recordBetaContribution(input: {
+    tenantId: TenantId;
+    documentId: string;
+    principalId: string;
+    surface: BetaContributionEvent["surface"];
+    sectionId: string;
+    documentRevision: number;
+  }): Promise<{ recorded: boolean }> {
+    const state = await this.#getState();
+    const exerciseId = Object.hasOwn(state.betaExerciseByDocument, input.documentId)
+      ? state.betaExerciseByDocument[input.documentId]
+      : undefined;
+    const exercise =
+      exerciseId && Object.hasOwn(state.betaExercises, exerciseId)
+        ? state.betaExercises[exerciseId]
+        : undefined;
+    if (!exercise || exercise.tenantId !== input.tenantId) return { recorded: false };
+    const participantId = await betaParticipantId(exercise.exerciseId, input.principalId);
+
+    const duplicate = exercise.events.some(
+      (event) =>
+        event.participantId === participantId &&
+        event.surface === input.surface &&
+        event.sectionId === input.sectionId &&
+        event.documentRevision === input.documentRevision,
+    );
+    if (duplicate) return { recorded: false };
+
+    exercise.events.push({
+      id: crypto.randomUUID(),
+      event: "beta.contribution_persisted",
+      occurredAt: new Date().toISOString(),
+      participantId,
+      surface: input.surface,
+      sectionId: input.sectionId,
+      documentRevision: input.documentRevision,
+    });
+    if (exercise.events.length > BETA_EVENTS_PER_EXERCISE_LIMIT) {
+      exercise.events.splice(0, exercise.events.length - BETA_EVENTS_PER_EXERCISE_LIMIT);
+    }
+    exercise.technicalActivationCandidate =
+      new Set(exercise.events.map((event) => event.participantId)).size >= 2 &&
+      new Set(exercise.events.map((event) => event.surface)).size >= 2;
+    await this.#persist(state);
+    return { recorded: true };
   }
 
   /**

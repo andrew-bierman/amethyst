@@ -47,6 +47,13 @@ export interface ReconciliationLifecycleEvent {
   retryDelayMs?: number;
 }
 
+export interface BetaTelemetryCaptureEvent {
+  schemaVersion: 1;
+  event: "beta.telemetry_capture";
+  outcome: "failed";
+  requestId?: string;
+}
+
 function classifyRoute(pathname: string): Pick<RequestCompletedEvent, "surface" | "route"> {
   if (pathname === "/") return { surface: "health", route: "/" };
   if (pathname === "/mcp") return { surface: "mcp", route: "/mcp" };
@@ -85,13 +92,26 @@ function normalizedMethod(method: string): string {
 }
 
 function logCompletion(
-  event: RequestCompletedEvent | OperationCompletedEvent | ReconciliationLifecycleEvent,
+  event:
+    | RequestCompletedEvent
+    | OperationCompletedEvent
+    | ReconciliationLifecycleEvent
+    | BetaTelemetryCaptureEvent,
 ): void {
   try {
     console.info(event);
   } catch {
     // Telemetry must never change request behavior.
   }
+}
+
+export function logBetaTelemetryCaptureFailure(requestId?: string): void {
+  logCompletion({
+    schemaVersion: 1,
+    event: "beta.telemetry_capture",
+    outcome: "failed",
+    ...(requestId ? { requestId } : {}),
+  });
 }
 
 export function logReconciliationLifecycle(

@@ -87,7 +87,7 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
   }
 
   #caller() {
-    return apiKeyCaller(this.#callerAgentId(), this.#tenantId());
+    return apiKeyCaller(this.#callerAgentId(), this.#tenantId(), undefined, "mcp");
   }
 
   async init(): Promise<void> {

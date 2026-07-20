@@ -138,6 +138,7 @@ export class AmethystClient {
                 ...(this.options.tenantId ? { "x-amethyst-tenant-id": this.options.tenantId } : {}),
               }),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
+          "x-amethyst-client": "sdk",
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
