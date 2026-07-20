@@ -19,7 +19,7 @@ This runbook deliberately does not name or infer a Cloudflare account. Amethyst 
 
 ## Release procedure
 
-Run the `Deploy staging` workflow manually against the candidate revision. The protected `staging` environment supplies the explicit account, D1 UUID, public auth configuration, and secrets. The workflow runs the full quality gate, renders configuration, applies D1 migrations, provisions secrets, deploys the API first, then builds and deploys the web Worker.
+Run the `Deploy staging` workflow manually against the candidate revision. The protected `staging` environment supplies the explicit account, D1 UUID, public auth configuration, and secrets. The workflow runs the full quality gate, renders configuration, applies D1 migrations, provisions secrets, deploys the API first, builds and deploys the web Worker, then runs the remote release smoke. The smoke uses a unique operator-minted credential and revokes it during cleanup; output contains check names and timings, never keys or document content.
 
 For an operator-run release from a clean checkout, export the same protected values and render the ignored configuration beside `wrangler.jsonc` so relative source and migration paths remain valid:
 
@@ -34,9 +34,10 @@ bunx wrangler deployments list --env staging --config .wrangler.staging.generate
 bun run --cwd apps/web build:staging
 bunx wrangler deploy --cwd apps/web --env staging --strict
 bunx wrangler deployments list --cwd apps/web --env staging
+AMETHYST_SMOKE_URL=<staging-api-origin> AMETHYST_WEB_URL=<staging-web-origin> bun run staging:smoke
 ```
 
-Deploy the API first because the web Worker has a service binding to `amethyst-staging`. Record the git revision, both Worker version IDs and deployment IDs, selected account, operator, and UTC time. A release is not accepted until the remote smoke suite proves health, MCP discovery, authenticated document/section lifecycle, Markdown fidelity, browser invite exchange, realtime replay and revocation, quotas, and kill switches without logging document content.
+Deploy the API first because the web Worker has a service binding to `amethyst-staging`. Record the git revision, both Worker version IDs and deployment IDs, selected account, operator, and UTC time. The automated smoke proves API and web health, MCP mutation with REST cross-surface visibility, complete Markdown, browser invite/session/logout, and agent-key revocation without logging document content. A release is not accepted until its deployment record also attaches the targeted realtime replay/revocation, quota, kill-switch, observability-query, and rollback-rehearsal evidence required by U7; those checks are not implied by a green automated smoke.
 
 ## Rollback
 

@@ -60,6 +60,12 @@ jobs:
       - name: Deploy web Worker
         run: bunx wrangler deploy --cwd apps/web --env staging --strict
 
+      - name: Run remote release smoke
+        env:
+          AMETHYST_SMOKE_URL: ${{ vars.BETTER_AUTH_URL }}
+          AMETHYST_WEB_URL: ${{ vars.AMETHYST_APP_URL }}
+        run: bun run staging:smoke
+
       - name: Record active deployments
         run: |
           bunx wrangler deployments list --env staging --config .wrangler.staging.generated.json

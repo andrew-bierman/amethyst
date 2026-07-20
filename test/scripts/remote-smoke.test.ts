@@ -1,0 +1,85 @@
+import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { runRemoteSmoke } from "../../scripts/remote-smoke.mjs";
+import worker from "../../src/index.ts";
+
+const workerFetch: typeof fetch = async (input, init) => {
+  if (new URL(input instanceof Request ? input.url : input.toString()).hostname === "app.example") {
+    return new Response("<main>Amethyst private beta</main>", {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      },
+    });
+  }
+  const context = createExecutionContext();
+  const response = await worker.fetch(new Request(input, init), env, context);
+  await waitOnExecutionContext(context);
+  return response;
+};
+
+describe("remote staging smoke", () => {
+  it("proves the release path through the real Worker boundary", async () => {
+    const result = await runRemoteSmoke({
+      origin: "https://worker.example",
+      webOrigin: "https://app.example",
+      adminSecret: env.ADMIN_SECRET,
+      fetchImpl: workerFetch,
+      expectedEnvironment: "local",
+    });
+
+    expect(result.status).toBe("passed");
+    expect(result.checks.map((check) => check.name)).toEqual([
+      "health",
+      "web_worker",
+      "credential_mint",
+      "mcp_discovery",
+      "document_lifecycle",
+      "browser_participation",
+      "credential_revocation",
+    ]);
+  });
+
+  it("revokes a credential when the mint response is lost after commit", async () => {
+    let cleanupAttempted = false;
+    const lossyFetch: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.includes("/admin/agents/") && init?.method === "DELETE") cleanupAttempted = true;
+      const response = await workerFetch(input, init);
+      if (url.pathname.includes("/admin/agents/") && init?.method === "POST") {
+        throw new Error("response lost after commit");
+      }
+      return response;
+    };
+
+    await expect(
+      runRemoteSmoke({
+        origin: "https://worker.example",
+        webOrigin: "https://app.example",
+        adminSecret: env.ADMIN_SECRET,
+        fetchImpl: lossyFetch,
+        expectedEnvironment: "local",
+      }),
+    ).rejects.toThrow("response lost after commit");
+    expect(cleanupAttempted).toBe(true);
+  });
+
+  it("fails within the configured bound when the staging edge stalls", async () => {
+    const stalledFetch: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+
+    await expect(
+      runRemoteSmoke({
+        origin: "https://worker.example",
+        webOrigin: "https://app.example",
+        adminSecret: "secret",
+        fetchImpl: stalledFetch,
+        expectedEnvironment: "local",
+        requestTimeoutMs: 5,
+      }),
+    ).rejects.toThrow();
+  });
+});
