@@ -43,6 +43,28 @@ const ALLOWED_ENDPOINTS = new Set([
   "/verify-email",
 ]);
 
+const AUTH_COOKIE_PREFIXES = ["better-auth.", "__Secure-better-auth."];
+const MAX_AUTH_COOKIE_COUNT = 16;
+const MAX_AUTH_COOKIE_BYTES = 8_192;
+
+function isAuthCookie(name: string): boolean {
+  return AUTH_COOKIE_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+export function filterAuthCookieHeader(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const cookies = header
+    .split(";")
+    .map((value) => value.trim())
+    .filter((value) => {
+      const separator = value.indexOf("=");
+      return separator > 0 && isAuthCookie(value.slice(0, separator));
+    })
+    .slice(0, MAX_AUTH_COOKIE_COUNT);
+  const filtered = cookies.join("; ");
+  return filtered && filtered.length <= MAX_AUTH_COOKIE_BYTES ? filtered : undefined;
+}
+
 function normalizedOrigin(value: string): string {
   const url = new URL(value);
   if (url.pathname !== "/" || url.search || url.hash) throw new Error("API origin must be an origin.");
@@ -57,9 +79,13 @@ export function splitSetCookieHeader(header: string | null): string[] {
 function responseCookies(response: Response): string[] {
   const headers = response.headers as Headers & { getSetCookie?: () => string[] };
   const values = headers.getSetCookie?.();
-  return values
+  const cookies = values
     ? values.flatMap((value) => splitSetCookieHeader(value))
     : splitSetCookieHeader(response.headers.get("set-cookie"));
+  return cookies.filter((cookie) => {
+    const separator = cookie.indexOf("=");
+    return separator > 0 && isAuthCookie(cookie.slice(0, separator));
+  });
 }
 
 function safeError(status: number): HumanAuthError {
@@ -102,7 +128,8 @@ export function createHumanAuthGateway(options: HumanAuthGatewayOptions) {
       const headers = new Headers({ accept: "application/json" });
       if (body !== undefined) headers.set("content-type", "application/json");
       if (requestContext.origin) headers.set("origin", requestContext.origin);
-      if (requestContext.cookie) headers.set("cookie", requestContext.cookie);
+      const authCookies = filterAuthCookieHeader(requestContext.cookie);
+      if (authCookies) headers.set("cookie", authCookies);
       if (requestContext.clientIp) headers.set("cf-connecting-ip", requestContext.clientIp);
 
       let response: Response;
@@ -122,11 +149,16 @@ export function createHumanAuthGateway(options: HumanAuthGatewayOptions) {
       if (!response.ok && response.status >= 400) throw safeError(response.status);
 
       const contentType = response.headers.get("content-type") ?? "";
-      const data = contentType.includes("application/json")
-        ? await response.json()
-        : response.status === 204
-          ? null
-          : await response.text();
+      let data: unknown;
+      try {
+        data = contentType.includes("application/json")
+          ? await response.json()
+          : response.status === 204
+            ? null
+            : await response.text();
+      } catch {
+        throw new HumanAuthError("AUTH_UNAVAILABLE", 503, "Authentication is temporarily unavailable.");
+      }
       return {
         data,
         status: response.status,

@@ -30,7 +30,7 @@ describe("human auth gateway", () => {
       body: { email: "lead@example.com", password: "secret" },
       requestContext: {
         origin: "https://app.amethyst.test",
-        cookie: "better-auth.session_token=old",
+        cookie: "document-capability=secret; better-auth.session_token=old; analytics-id=tracking",
         clientIp: "203.0.113.10",
       },
     });
@@ -97,5 +97,41 @@ describe("human auth gateway", () => {
       "better-auth.session_token=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly",
       "better-auth.session_data=; Max-Age=0; Path=/; HttpOnly",
     ]);
+  });
+
+  it("does not relay unrelated upstream cookies", async () => {
+    const gateway = createHumanAuthGateway({
+      apiOrigin: "https://api.amethyst.internal",
+      fetch: async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          headers: {
+            "content-type": "application/json",
+            "set-cookie":
+              "document-capability=secret; Path=/; HttpOnly, __Secure-better-auth.session_token=session; Path=/; HttpOnly",
+          },
+        }),
+    });
+
+    const result = await gateway.request({
+      endpoint: "/get-session",
+      method: "GET",
+      requestContext: {},
+    });
+
+    expect(result.setCookies).toEqual([
+      "__Secure-better-auth.session_token=session; Path=/; HttpOnly",
+    ]);
+  });
+
+  it("sanitizes malformed successful JSON responses", async () => {
+    const gateway = createHumanAuthGateway({
+      apiOrigin: "https://api.amethyst.internal",
+      fetch: async () =>
+        new Response("not-json", { headers: { "content-type": "application/json" } }),
+    });
+
+    await expect(
+      gateway.request({ endpoint: "/get-session", method: "GET", requestContext: {} }),
+    ).rejects.toMatchObject({ code: "AUTH_UNAVAILABLE", status: 503 });
   });
 });
