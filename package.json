@@ -22,6 +22,7 @@
     "staging:config": "bun run scripts/render-staging-wrangler.mjs",
     "staging:smoke": "bun run scripts/remote-smoke.mjs",
     "beta:proof:check": "bun run scripts/check-beta-proof.mjs",
+    "beta:rehearsal": "vitest run test/beta/technology-rehearsal.test.ts",
     "web:dev": "bun run --cwd apps/web dev",
     "web:build": "bun run sdk:build && bun run --cwd apps/web build",
     "web:typecheck": "bun run --cwd apps/web typecheck",
