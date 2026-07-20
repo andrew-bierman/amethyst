@@ -255,7 +255,7 @@ function isDataEnvelope(value: unknown): value is { data: unknown } {
 
 const ERROR_CODES: ReadonlySet<string> = new Set([
   "unauthorized", "forbidden", "tenant_required", "invalid_request", "resource_not_found", "stale_version", "conflict",
-  "limit_exceeded", "internal", "configuration_error", "request_too_large", "method_not_allowed",
+  "limit_exceeded", "service_unavailable", "internal", "configuration_error", "request_too_large", "method_not_allowed",
 ]);
 
 function isErrorEnvelope(

@@ -12,6 +12,9 @@ const values = {
   AUTH_EMAIL_FROM: "Amethyst <auth@example.com>",
   AMETHYST_APP_URL: "https://app.example.com/invites",
   AUTH_BETA_OWNER_EMAILS: "owner@example.com,second@example.com",
+  WRITE_ENABLED: "true",
+  MINTING_ENABLED: "true",
+  REALTIME_ENABLED: "true",
 };
 
 describe("staging Wrangler config renderer", () => {
@@ -29,6 +32,9 @@ describe("staging Wrangler config renderer", () => {
     expect(config.env?.staging?.vars).toMatchObject({
       BETTER_AUTH_URL: "https://api.example.com",
       AMETHYST_APP_URL: "https://app.example.com",
+      WRITE_ENABLED: "true",
+      MINTING_ENABLED: "true",
+      REALTIME_ENABLED: "true",
     });
   });
 
@@ -42,5 +48,8 @@ describe("staging Wrangler config renderer", () => {
     expect(() =>
       buildStagingConfig(baseConfig(), { ...values, AMETHYST_APP_URL: "http://app.test" }),
     ).toThrow("Staging auth and application URLs must use HTTPS");
+    expect(() => buildStagingConfig(baseConfig(), { ...values, WRITE_ENABLED: "yes" })).toThrow(
+      "WRITE_ENABLED must be exactly true or false",
+    );
   });
 });

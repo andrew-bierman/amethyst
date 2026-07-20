@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LEGACY_TENANT_ID, tenantPrincipalId } from "../../src/auth/tenant.ts";
 import worker, { validateConfiguration } from "../../src/index.ts";
 import { AGENT_TENANT_HEADER, authenticateRequest } from "../../src/mcp/auth.ts";
+import type { Env } from "../../src/types.ts";
 
 let counter = 0;
 
@@ -338,6 +339,23 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
       ).toBe(400);
     });
 
+    it("blocks operator mint and rotation while preserving revocation", async () => {
+      const agentId = `operator-shutdown-${crypto.randomUUID()}`;
+      const url = `https://worker.example/admin/agents/${agentId}/api-key`;
+      expect((await worker.fetch(operatorRequest(url, "POST"), env, createExecutionContext())).status).toBe(
+        201,
+      );
+      const disabledEnv = { ...env, MINTING_ENABLED: "false" as const };
+      const rotate = await worker.fetch(operatorRequest(url, "PUT"), disabledEnv, createExecutionContext());
+      expect(rotate.status).toBe(503);
+      expect(await rotate.json()).toMatchObject({
+        error: { code: "service_unavailable", retryable: true },
+      });
+      expect(
+        (await worker.fetch(operatorRequest(url, "DELETE"), disabledEnv, createExecutionContext())).status,
+      ).toBe(200);
+    });
+
     it("reports missing operator configuration safely", async () => {
       expect(validateConfiguration({ ...env, ADMIN_SECRET: "" })).toContainEqual({
         field: "ADMIN_SECRET",
@@ -474,6 +492,23 @@ describe("the Worker's /mcp route (U7 server/auth layer, end-to-end)", () => {
         message: 'Must be exactly one of "local", "staging", or "production".',
       });
     });
+
+    it.each(["WRITE_ENABLED", "MINTING_ENABLED", "REALTIME_ENABLED"] as const)(
+      "fails closed when %s is not an exact boolean",
+      async (field) => {
+        const invalid = { ...env, [field]: "yes" } as Env;
+        const response = await worker.fetch(
+          new Request("https://worker.example/mcp", { method: "POST" }),
+          invalid,
+          createExecutionContext(),
+        );
+        expect(response.status).toBe(503);
+        expect(validateConfiguration(invalid)).toContainEqual({
+          field,
+          message: 'Must be exactly "true" or "false".',
+        });
+      },
+    );
 
     it.each(["GET", "POST", "PUT", "DELETE", "PATCH"])(
       "returns a stable 400 for malformed percent encoding on %s",

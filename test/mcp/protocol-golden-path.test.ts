@@ -79,7 +79,7 @@ describe("local black-box MCP protocol integration", () => {
       );
       expect(baseline.markdown).toBe("");
       const baseVersion = baseline.baseVersion;
-      const first = payload<{ status: string }>(
+      const first = payload<{ status: string; baseVersion: string }>(
         await client.callTool({
           name: "update_section",
           arguments: { docId, sectionId, markdown: "Estimate: three days.", baseVersion },
@@ -119,6 +119,15 @@ describe("local black-box MCP protocol integration", () => {
           await client.callTool({ name: "list_sections", arguments: { docId } }),
         ),
       ).toEqual([expect.objectContaining({ sectionId })]);
+      const rejected = await client.callTool({
+        name: "get_document_metadata",
+        arguments: { docId: "unknown-document" },
+      });
+      expect(rejected.isError).toBe(true);
+      expect(payload<{ code: string; retryable: boolean }>(rejected)).toMatchObject({
+        code: "resource_not_found",
+        retryable: false,
+      });
     } finally {
       if (transport.sessionId) await transport.terminateSession();
       await client.close();

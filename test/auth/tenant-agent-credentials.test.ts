@@ -48,6 +48,40 @@ function credentialRequest(agentId: string, method: "POST" | "PUT" | "DELETE", h
 }
 
 describe("tenant agent credential administration", () => {
+  it("blocks mint and rotation while preserving credential revocation", async () => {
+    const context = await testAuth.$context;
+    const organization = await context.test.saveOrganization?.(
+      context.test.createOrganization?.({ name: "Credential Shutdown Tenant" }) ?? {},
+    );
+    const tenantId = String(organization?.id);
+    const owner = await tenantSession("owner", tenantId);
+    const agentId = `shutdown-agent-${crypto.randomUUID()}`;
+
+    expect((await credentialRequest(agentId, "POST", owner)).status).toBe(201);
+    const disabledEnv = { ...env, MINTING_ENABLED: "false" as const };
+    const disabledRequest = (method: "POST" | "PUT" | "DELETE") => {
+      const headers = new Headers(owner);
+      headers.set("origin", "https://amethyst.test");
+      headers.set("content-type", "application/json");
+      return worker.fetch(
+        new Request(`https://amethyst.test/api/v1/tenant/agents/${agentId}/api-key`, {
+          method,
+          headers,
+          body: JSON.stringify({ reason: "emergency credential shutdown" }),
+        }),
+        disabledEnv,
+        createExecutionContext(),
+      );
+    };
+
+    const rotate = await disabledRequest("PUT");
+    expect(rotate.status).toBe(503);
+    expect(await rotate.json()).toMatchObject({
+      error: { code: "service_unavailable", retryable: true },
+    });
+    expect((await disabledRequest("DELETE")).status).toBe(200);
+  });
+
   it("allows owners/admins, denies members, and returns a tenant-bound key", async () => {
     const context = await testAuth.$context;
     const organization = await context.test.saveOrganization?.(

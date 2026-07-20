@@ -126,6 +126,7 @@ describe("OpenAPI v1 contract", () => {
       "stale_version",
       "conflict",
       "limit_exceeded",
+      "service_unavailable",
       "internal",
       "configuration_error",
       "request_too_large",

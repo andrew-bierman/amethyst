@@ -31,6 +31,56 @@ async function data<T>(response: Response): Promise<T> {
 }
 
 describe("REST v1", () => {
+  it("returns retryable shutdown errors while preserving authenticated reads", async () => {
+    const owner = await credentials("shutdown-owner");
+    const document = await data<{ docId: string }>(
+      await api(owner, "/documents", {
+        method: "POST",
+        body: JSON.stringify({ title: "Shutdown", operationId: `shutdown-${sequence}` }),
+      }),
+    );
+    const headers = {
+      "x-amethyst-agent-id": owner.agentId,
+      authorization: `Bearer ${owner.apiKey}`,
+      "content-type": "application/json",
+    };
+    const disabledWrites = { ...env, WRITE_ENABLED: "false" as const };
+    const blocked = await worker.fetch(
+      new Request("https://worker.example/api/v1/documents", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title: "Blocked", operationId: "blocked" }),
+      }),
+      disabledWrites,
+      createExecutionContext(),
+    );
+    expect(blocked.status).toBe(503);
+    expect(await blocked.json()).toMatchObject({
+      error: { code: "service_unavailable", retryable: true },
+    });
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://worker.example/api/v1/documents/${document.docId}`, { headers }),
+          disabledWrites,
+          createExecutionContext(),
+        )
+      ).status,
+    ).toBe(200);
+
+    for (const suffix of ["events", "events/stream?afterCursor=0"]) {
+      const response = await worker.fetch(
+        new Request(`https://worker.example/api/v1/documents/${document.docId}/${suffix}`, { headers }),
+        { ...env, REALTIME_ENABLED: "false" },
+        createExecutionContext(),
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: { code: "service_unavailable", retryable: true },
+      });
+    }
+  });
+
   it("answers same-origin browser preflight before API authentication", async () => {
     const response = await worker.fetch(
       new Request("https://worker.example/api/v1/documents", {

@@ -25,6 +25,7 @@ const ERROR_STATUS: Record<ApplicationError["category"], number> = {
   stale_version: 409,
   conflict: 409,
   limit_exceeded: 413,
+  service_unavailable: 503,
   internal: 500,
 };
 
@@ -161,8 +162,8 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     }
     const realtimeMatch = /^\/api\/v1\/documents\/([^/]+)\/events\/stream$/.exec(url.pathname);
     if (realtimeMatch && request.method === "GET") {
-      if (env.REALTIME_ENABLED === "false") {
-        return jsonError(503, "realtime_disabled", "Realtime connections are temporarily disabled.", true);
+      if (env.REALTIME_ENABLED !== "true") {
+        return jsonError(503, "service_unavailable", "Realtime connections are temporarily disabled.", true);
       }
       const docId = decodeSegment(realtimeMatch[1]!);
       if (!(await env.REGISTRY_DO.getByName("global").hasDocument(docId))) {
@@ -332,8 +333,12 @@ async function dispatch(
   }
   const eventsMatch = /^\/documents\/([^/]+)\/events$/.exec(path);
   if (eventsMatch && request.method === "GET") {
-    if (env.REALTIME_ENABLED === "false") {
-      throw new ApplicationError("resource_not_found", "The requested resource was not found.");
+    if (env.REALTIME_ENABLED !== "true") {
+      throw new ApplicationError(
+        "service_unavailable",
+        "Realtime connections are temporarily disabled.",
+        true,
+      );
     }
     const afterCursor = Number(url.searchParams.get("afterCursor") ?? 0);
     return {
@@ -377,6 +382,9 @@ async function exchangeInvite(request: Request, url: URL, env: Env): Promise<Res
     return jsonError(403, "invalid_request", "Browser request origin is not allowed.");
   }
   try {
+    if (env.WRITE_ENABLED !== "true") {
+      return jsonError(503, "service_unavailable", "Document writes are temporarily disabled.", true);
+    }
     const parsed = exchangeBrowserInviteInputSchema.safeParse(
       await readJson(request, Number(env.MAX_REQUEST_BYTES)),
     );

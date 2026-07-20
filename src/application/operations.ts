@@ -45,12 +45,25 @@ export interface TenantAgentCredentialResult {
 export class AmethystApplication {
   constructor(private readonly env: Env) {}
 
+  #requireWritesEnabled(): void {
+    if (this.env.WRITE_ENABLED !== "true") {
+      throw new ApplicationError("service_unavailable", "Document writes are temporarily disabled.", true);
+    }
+  }
+
+  #requireMintingEnabled(): void {
+    if (this.env.MINTING_ENABLED !== "true") {
+      throw new ApplicationError("service_unavailable", "Credential issuance is temporarily disabled.", true);
+    }
+  }
+
   async #manageAgentCredential(
     action: "mint" | "rotate" | "revoke",
     input: unknown,
     caller: CallerContext,
   ): Promise<TenantAgentCredentialResult> {
     return executeApplicationOperation(async () => {
+      if (action !== "revoke") this.#requireMintingEnabled();
       const { agentId, reason } = tenantAgentCredentialInputSchema.parse(input);
       const permission = action === "mint" ? "create" : action;
       const role = caller.tenantRole ? tenantRoles[caller.tenantRole] : undefined;
@@ -111,6 +124,7 @@ export class AmethystApplication {
 
   createBrowserInvite(input: unknown, caller: CallerContext) {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, principalId, role, expiresInSeconds } = createBrowserInviteInputSchema.parse(input);
       const coordinator = await this.#document(docId, caller);
       const callerRole = await coordinator.getRole(caller.principalId);
@@ -136,6 +150,7 @@ export class AmethystApplication {
 
   createDocument(input: unknown, caller: CallerContext): Promise<CreatedDocument> {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { title, operationId } = createDocumentInputSchema.parse(input);
       const docId = await deterministicDocumentId(caller.principalId, operationId, caller.tenantId);
       const coordinator = this.env.DOCUMENT_COORDINATOR_DO.getByName(docId);
@@ -198,6 +213,7 @@ export class AmethystApplication {
 
   addCollaborator(input: unknown, caller: CallerContext): Promise<void> {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, agentId, role } = addCollaboratorInputSchema.parse(input);
       const coordinator = await this.#document(docId, caller);
       await coordinator.addCollaborator(agentId, caller.principalId, role);
@@ -219,6 +235,7 @@ export class AmethystApplication {
 
   transferOwnership(input: unknown, caller: CallerContext): Promise<void> {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, newOwnerAgentId } = transferOwnershipInputSchema.parse(input);
       await (await this.#document(docId, caller)).transferOwnership(newOwnerAgentId, caller.principalId);
     });
@@ -240,6 +257,7 @@ export class AmethystApplication {
 
   createSection(input: unknown, caller: CallerContext) {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, title, afterSectionId } = createSectionInputSchema.parse(input);
       const created = await (await this.#document(docId, caller)).createSection(
         title,
@@ -252,6 +270,7 @@ export class AmethystApplication {
 
   updateSection(input: unknown, caller: CallerContext) {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, sectionId, markdown, baseVersion } = updateSectionInputSchema.parse(input);
       const result = await (await this.#document(docId, caller)).updateSectionContent(
         sectionId,
@@ -265,6 +284,7 @@ export class AmethystApplication {
 
   deleteSection(input: unknown, caller: CallerContext): Promise<void> {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, sectionId } = sectionIdInputSchema.parse(input);
       await (await this.#document(docId, caller)).deleteSection(sectionId, caller.principalId);
     });
@@ -272,6 +292,7 @@ export class AmethystApplication {
 
   claimSection(input: unknown, caller: CallerContext): Promise<void> {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId, sectionId } = sectionIdInputSchema.parse(input);
       await (await this.#document(docId, caller)).claimSection(sectionId, caller.principalId);
     });
@@ -300,6 +321,7 @@ export class AmethystApplication {
 
   heartbeat(input: unknown, caller: CallerContext): Promise<void> {
     return executeApplicationOperation(async () => {
+      this.#requireWritesEnabled();
       const { docId } = documentIdInputSchema.parse(input);
       await (await this.#document(docId, caller)).heartbeat(caller.principalId);
     });

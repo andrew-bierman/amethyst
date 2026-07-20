@@ -5,6 +5,9 @@ export interface StagingConfigValues {
   AUTH_EMAIL_FROM?: string;
   AMETHYST_APP_URL?: string;
   AUTH_BETA_OWNER_EMAILS?: string;
+  WRITE_ENABLED?: string;
+  MINTING_ENABLED?: string;
+  REALTIME_ENABLED?: string;
 }
 
 export interface WranglerConfig {

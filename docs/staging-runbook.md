@@ -11,7 +11,7 @@ This runbook deliberately does not name or infer a Cloudflare account. Amethyst 
    CLOUDFLARE_ACCOUNT_ID=<selected-account-id> bunx wrangler d1 create amethyst-auth-staging
    ```
 
-3. Configure these protected GitHub environment variables: `CLOUDFLARE_ACCOUNT_ID`, `AMETHYST_D1_DATABASE_ID`, `AMETHYST_D1_DATABASE_NAME` (`amethyst-auth-staging`), `BETTER_AUTH_URL`, `AUTH_EMAIL_FROM`, `AMETHYST_APP_URL`, and `AUTH_BETA_OWNER_EMAILS`.
+3. Configure these protected GitHub environment variables: `CLOUDFLARE_ACCOUNT_ID`, `AMETHYST_D1_DATABASE_ID`, `AMETHYST_D1_DATABASE_NAME` (`amethyst-auth-staging`), `BETTER_AUTH_URL`, `AUTH_EMAIL_FROM`, `AMETHYST_APP_URL`, `AUTH_BETA_OWNER_EMAILS`, and the exact string booleans `WRITE_ENABLED`, `MINTING_ENABLED`, and `REALTIME_ENABLED` (initially `true`).
 4. Configure these protected GitHub environment secrets: a least-privilege `CLOUDFLARE_API_TOKEN`, independent high-entropy `ADMIN_SECRET` and `BETTER_AUTH_SECRET` values, with the latter at least 32 characters.
 5. Confirm `bunx wrangler whoami` reports the selected account before any first deployment. Stop if the account name or ID differs from the deployment record.
 
@@ -38,6 +38,16 @@ AMETHYST_SMOKE_URL=<staging-api-origin> AMETHYST_WEB_URL=<staging-web-origin> bu
 ```
 
 Deploy the API first because the web Worker has a service binding to `amethyst-staging`. Record the git revision, both Worker version IDs and deployment IDs, selected account, operator, and UTC time. The automated smoke proves API and web health, MCP mutation with REST cross-surface visibility, complete Markdown, browser invite/session/logout, and agent-key revocation without logging document content. A release is not accepted until its deployment record also attaches the targeted realtime replay/revocation, quota, kill-switch, observability-query, and rollback-rehearsal evidence required by U7; those checks are not implied by a green automated smoke.
+
+### Emergency switches
+
+`WRITE_ENABLED`, `MINTING_ENABLED`, and `REALTIME_ENABLED` are fail-closed protected environment variables. Change one protected variable at a time and run the deployment workflow so later routine deployments preserve the selected emergency state. Record the prior Worker version and prior variable value before the rehearsal.
+
+- `WRITE_ENABLED=false` rejects document creation, content/structure edits, access grants, ownership changes, claims, and heartbeats with retryable `service_unavailable`. Reads, collaborator removal, claim release, logout, and credential revocation remain available for incident response.
+- `MINTING_ENABLED=false` rejects agent-key mint and rotation through both operator and tenant administration. Revocation remains available.
+- `REALTIME_ENABLED=false` rejects new streams and closes existing coordinator streams with the documented action frame. Reads and versioned writes remain governed by their own switches.
+
+For each switch, prove the blocked operation, prove the documented safety operation remains available, restore the switch to `true`, redeploy, and prove normal behavior resumes. Attach redacted request IDs, statuses/error codes, both deployment version IDs, and UTC boundaries to the release record. Never attach credentials or document content.
 
 ## Rollback
 

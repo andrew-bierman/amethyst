@@ -8,6 +8,9 @@ const REQUIRED_VALUES = [
   "AUTH_EMAIL_FROM",
   "AMETHYST_APP_URL",
   "AUTH_BETA_OWNER_EMAILS",
+  "WRITE_ENABLED",
+  "MINTING_ENABLED",
+  "REALTIME_ENABLED",
 ];
 
 export function buildStagingConfig(baseConfig, values) {
@@ -24,6 +27,12 @@ export function buildStagingConfig(baseConfig, values) {
   const staging = baseConfig.env?.staging;
   if (!staging) throw new Error("wrangler.jsonc does not define env.staging");
 
+  for (const name of ["WRITE_ENABLED", "MINTING_ENABLED", "REALTIME_ENABLED"]) {
+    if (!["true", "false"].includes(values[name])) {
+      throw new Error(`${name} must be exactly true or false`);
+    }
+  }
+
   const betterAuthUrl = new URL(values.BETTER_AUTH_URL);
   const applicationUrl = new URL(values.AMETHYST_APP_URL);
   if (betterAuthUrl.protocol !== "https:" || applicationUrl.protocol !== "https:") {
@@ -36,6 +45,9 @@ export function buildStagingConfig(baseConfig, values) {
     AUTH_EMAIL_FROM: values.AUTH_EMAIL_FROM.trim(),
     AMETHYST_APP_URL: applicationUrl.origin,
     AUTH_BETA_OWNER_EMAILS: values.AUTH_BETA_OWNER_EMAILS.trim(),
+    WRITE_ENABLED: values.WRITE_ENABLED,
+    MINTING_ENABLED: values.MINTING_ENABLED,
+    REALTIME_ENABLED: values.REALTIME_ENABLED,
   };
   staging.d1_databases = [
     {

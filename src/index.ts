@@ -32,8 +32,10 @@ export function validateConfiguration(env: Partial<Env>): ConfigurationProblem[]
       message: 'Must be exactly one of "local", "staging", or "production".',
     });
   }
-  if (!env.REALTIME_ENABLED || !["true", "false"].includes(env.REALTIME_ENABLED)) {
-    problems.push({ field: "REALTIME_ENABLED", message: 'Must be exactly "true" or "false".' });
+  for (const field of ["WRITE_ENABLED", "MINTING_ENABLED", "REALTIME_ENABLED"] as const) {
+    if (!env[field] || !["true", "false"].includes(env[field])) {
+      problems.push({ field, message: 'Must be exactly "true" or "false".' });
+    }
   }
   for (const field of ["MAX_REQUEST_BYTES", "MAX_SECTION_BYTES", "MAX_DOCUMENT_SECTIONS"] as const) {
     const value = env[field];
@@ -59,8 +61,8 @@ function unauthorized(message: string): Response {
  * raw key to that agent out-of-band -- the key is returned exactly once
  * here and is never stored or logged in plaintext afterward.
  */
-function safeError(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message, retryable: false } }, { status });
+function safeError(status: number, code: string, message: string, retryable = false): Response {
+  return Response.json({ error: { code, message, retryable } }, { status });
 }
 
 async function handleHumanAuthRequest(
@@ -183,6 +185,9 @@ async function handleCredentialMutation(
 ): Promise<Response> {
   const authorization = authorizeOperator(request, env);
   if (!authorization.ok) return authorization.response;
+  if (action !== "revoke" && env.MINTING_ENABLED !== "true") {
+    return safeError(503, "service_unavailable", "Credential issuance is temporarily disabled.", true);
+  }
   if (!PRINCIPAL_ID_PATTERN.test(agentId)) {
     return safeError(400, "invalid_agent_id", "Agent id is invalid.");
   }

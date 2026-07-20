@@ -7,6 +7,7 @@ export type ApplicationErrorCategory =
   | "stale_version"
   | "conflict"
   | "limit_exceeded"
+  | "service_unavailable"
   | "internal";
 
 export class ApplicationError extends Error {

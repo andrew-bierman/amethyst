@@ -16,6 +16,8 @@
   },
   "vars": {
     "AMETHYST_ENV": "local",
+    "WRITE_ENABLED": "true",
+    "MINTING_ENABLED": "true",
     "REALTIME_ENABLED": "true",
     "MAX_REQUEST_BYTES": "1048576",
     "MAX_SECTION_BYTES": "262144",
@@ -50,6 +52,8 @@
       "secrets": { "required": ["ADMIN_SECRET", "BETTER_AUTH_SECRET"] },
       "vars": {
         "AMETHYST_ENV": "staging",
+        "WRITE_ENABLED": "true",
+        "MINTING_ENABLED": "true",
         "REALTIME_ENABLED": "true",
         "MAX_REQUEST_BYTES": "1048576",
         "MAX_SECTION_BYTES": "262144",
@@ -74,6 +78,8 @@
       "secrets": { "required": ["ADMIN_SECRET", "BETTER_AUTH_SECRET"] },
       "vars": {
         "AMETHYST_ENV": "production",
+        "WRITE_ENABLED": "true",
+        "MINTING_ENABLED": "true",
         "REALTIME_ENABLED": "true",
         "MAX_REQUEST_BYTES": "1048576",
         "MAX_SECTION_BYTES": "262144",

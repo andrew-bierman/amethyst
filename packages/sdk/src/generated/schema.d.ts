@@ -481,7 +481,7 @@ export interface components {
         MarkdownDiff: string;
         NullResult: null;
         /** @enum {string} */
-        ErrorCode: "unauthorized" | "forbidden" | "tenant_required" | "invalid_request" | "resource_not_found" | "stale_version" | "conflict" | "limit_exceeded" | "internal" | "configuration_error" | "request_too_large" | "method_not_allowed";
+        ErrorCode: "unauthorized" | "forbidden" | "tenant_required" | "invalid_request" | "resource_not_found" | "stale_version" | "conflict" | "limit_exceeded" | "service_unavailable" | "internal" | "configuration_error" | "request_too_large" | "method_not_allowed";
         ErrorEnvelope: {
             error: {
                 code: components["schemas"]["ErrorCode"];

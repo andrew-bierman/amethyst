@@ -39,6 +39,8 @@ export interface Env {
   /** Required secret for the environment-scoped operator HTTP plane. */
   ADMIN_SECRET: string;
   AMETHYST_ENV: "local" | "staging" | "production";
+  WRITE_ENABLED: "true" | "false";
+  MINTING_ENABLED: "true" | "false";
   REALTIME_ENABLED: "true" | "false";
   MAX_REQUEST_BYTES: string;
   MAX_SECTION_BYTES: string;

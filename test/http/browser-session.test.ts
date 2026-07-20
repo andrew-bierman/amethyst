@@ -27,6 +27,37 @@ function apiHeaders(auth: Awaited<ReturnType<typeof apiCredential>>) {
 }
 
 describe("browser invite and session boundary", () => {
+  it("does not exchange a pending invite while document writes are disabled", async () => {
+    const owner = await apiCredential();
+    const created = await request("/documents", {
+      method: "POST",
+      headers: apiHeaders(owner),
+      body: JSON.stringify({ title: "Shutdown plan", operationId: `shutdown-${sequence}` }),
+    });
+    const docId = ((await created.json()) as { data: { docId: string } }).data.docId;
+    const invited = await request(`/documents/${docId}/browser-invites`, {
+      method: "POST",
+      headers: apiHeaders(owner),
+      body: JSON.stringify({ principalId: "pending-browser", role: "viewer", expiresInSeconds: 300 }),
+    });
+    const inviteToken = ((await invited.json()) as { data: { inviteToken: string } }).data.inviteToken;
+
+    const exchange = await worker.fetch(
+      new Request("https://worker.example/api/v1/browser/invites/exchange", {
+        method: "POST",
+        headers: { origin: "https://worker.example", "content-type": "application/json" },
+        body: JSON.stringify({ inviteToken }),
+      }),
+      { ...env, WRITE_ENABLED: "false" },
+      createExecutionContext(),
+    );
+    expect(exchange.status).toBe(503);
+    expect(await exchange.json()).toMatchObject({
+      error: { code: "service_unavailable", retryable: true },
+    });
+    expect(await env.REGISTRY_DO.getByName("global").listDocuments("pending-browser")).toEqual([]);
+  });
+
   it("exchanges a least-privilege invite once and uses the shared application path", async () => {
     const owner = await apiCredential();
     const created = await request("/documents", {

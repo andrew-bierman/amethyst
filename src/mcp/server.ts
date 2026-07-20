@@ -41,8 +41,8 @@ function textResult(payload: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
 }
 
-function errorResult(message: string) {
-  return { content: [{ type: "text" as const, text: message }], isError: true as const };
+function errorResult(error: { code: string; message: string; retryable: boolean }) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(error) }], isError: true as const };
 }
 
 /**
@@ -56,11 +56,11 @@ async function runTool<T>(fn: () => Promise<T>) {
   try {
     return textResult(await fn());
   } catch (err) {
-    const label =
+    return errorResult(
       err instanceof ApplicationError
-        ? `${err.category}: ${err.message}`
-        : "internal: The operation could not be completed.";
-    return errorResult(label);
+        ? { code: err.category, message: err.message, retryable: err.retryable }
+        : { code: "internal", message: "The operation could not be completed.", retryable: true },
+    );
   }
 }
 

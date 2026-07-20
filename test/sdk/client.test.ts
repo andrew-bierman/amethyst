@@ -55,6 +55,33 @@ describe("generated Amethyst SDK", () => {
     expect(error).toMatchObject({ status: 404, code: "resource_not_found", retryable: false });
   });
 
+  it("preserves retryable emergency shutdown errors", async () => {
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      agentId: "agent",
+      apiKey: "key",
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              code: "service_unavailable",
+              message: "Document writes are temporarily disabled.",
+              retryable: true,
+            },
+          },
+          { status: 503 },
+        ),
+    });
+    expect(
+      await sdk.createDocument({ title: "Blocked", operationId: "blocked" }).catch((cause) => cause),
+    ).toBeInstanceOf(AmethystApiError);
+    expect(await sdk.listDocuments().catch((cause) => cause)).toMatchObject({
+      status: 503,
+      code: "service_unavailable",
+      retryable: true,
+    });
+  });
+
   it("sends the tenant authority for organization-owned agent credentials", async () => {
     let request: Request | undefined;
     const sdk = new AmethystClient({

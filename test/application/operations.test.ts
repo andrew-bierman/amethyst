@@ -7,6 +7,7 @@ import {
   deterministicDocumentId,
 } from "../../src/application/operations.ts";
 import { ROLE_CAPABILITIES } from "../../src/contracts/operations.ts";
+import type { Env } from "../../src/types.ts";
 import { expectRejection } from "../support/expect-rejection.ts";
 
 let sequence = 0;
@@ -21,6 +22,62 @@ function createInput(title: string) {
 }
 
 describe("transport-neutral application operations", () => {
+  it("fails document mutations closed while preserving reads and access reduction", async () => {
+    const owner = caller("kill-switch-owner");
+    const collaborator = caller("kill-switch-collaborator");
+    const enabled = new AmethystApplication(env);
+    const doc = await enabled.createDocument(createInput("Emergency controls"), owner);
+    const section = await enabled.createSection({ docId: doc.docId, title: "Scope" }, owner);
+    await enabled.addCollaborator(
+      { docId: doc.docId, agentId: collaborator.principalId, role: "editor" },
+      owner,
+    );
+    await enabled.claimSection({ docId: doc.docId, sectionId: section.sectionId }, collaborator);
+
+    const disabled = new AmethystApplication({ ...env, WRITE_ENABLED: "false" });
+    const current = await disabled.readSection({ docId: doc.docId, sectionId: section.sectionId }, owner);
+    const blockedMutations = [
+      () => disabled.createDocument(createInput("blocked create"), owner),
+      () => disabled.createBrowserInvite({ docId: doc.docId, principalId: "blocked-browser" }, owner),
+      () => disabled.addCollaborator({ docId: doc.docId, agentId: "blocked-agent" }, owner),
+      () =>
+        disabled.transferOwnership({ docId: doc.docId, newOwnerAgentId: collaborator.principalId }, owner),
+      () => disabled.createSection({ docId: doc.docId, title: "Blocked" }, owner),
+      () =>
+        disabled.updateSection(
+          {
+            docId: doc.docId,
+            sectionId: section.sectionId,
+            markdown: "must not land",
+            baseVersion: current.baseVersion,
+          },
+          owner,
+        ),
+      () => disabled.deleteSection({ docId: doc.docId, sectionId: section.sectionId }, owner),
+      () => disabled.claimSection({ docId: doc.docId, sectionId: section.sectionId }, owner),
+      () => disabled.heartbeat({ docId: doc.docId }, owner),
+    ];
+    for (const mutation of blockedMutations) {
+      const blocked = await expectRejection(mutation());
+      expect(blocked).toMatchObject({ category: "service_unavailable", retryable: true });
+    }
+    expect(await disabled.getDocumentMetadata({ docId: doc.docId }, owner)).toMatchObject({
+      title: "Emergency controls",
+    });
+
+    await disabled.releaseSection({ docId: doc.docId, sectionId: section.sectionId }, collaborator);
+    await disabled.removeCollaborator({ docId: doc.docId, agentId: collaborator.principalId }, owner);
+    expect(await disabled.listDocuments(collaborator)).toEqual([]);
+  });
+
+  it("fails application switches closed when internal callers omit configuration", async () => {
+    const incomplete = new AmethystApplication({ ...env, WRITE_ENABLED: undefined } as unknown as Env);
+    const blocked = await expectRejection(
+      incomplete.createDocument(createInput("missing switch"), caller("owner")),
+    );
+    expect(blocked).toMatchObject({ category: "service_unavailable", retryable: true });
+  });
+
   it("publishes an explicit owner/editor/viewer capability matrix", () => {
     expect(ROLE_CAPABILITIES.owner).toContain("document:administer");
     expect(ROLE_CAPABILITIES.editor).toContain("section:edit");
