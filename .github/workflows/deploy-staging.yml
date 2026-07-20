@@ -67,9 +67,26 @@ jobs:
         env:
           AMETHYST_SMOKE_URL: ${{ vars.BETTER_AUTH_URL }}
           AMETHYST_WEB_URL: ${{ vars.AMETHYST_APP_URL }}
-        run: bun run staging:smoke
+        run: |
+          mkdir -p .staging-evidence
+          bun scripts/remote-smoke.mjs > .staging-evidence/remote-smoke.json
 
       - name: Record active deployments
         run: |
-          bunx wrangler deployments list --env staging --config .wrangler.staging.generated.json
-          bunx wrangler deployments list --cwd apps/web --env staging
+          bunx wrangler deployments list --env staging --config .wrangler.staging.generated.json | tee .staging-evidence/api-deployments.txt
+          bunx wrangler deployments list --cwd apps/web --env staging | tee .staging-evidence/web-deployments.txt
+
+      - name: Mark deploy artifacts as diagnostic only
+        if: always()
+        run: |
+          mkdir -p .staging-evidence
+          bun -e 'process.stdout.write(JSON.stringify({schemaVersion: 1, status: "candidate_not_accepted", gitRevision: process.env.GITHUB_SHA, workflowRunId: process.env.GITHUB_RUN_ID}, null, 2))' > .staging-evidence/manifest.json
+
+      - name: Upload deploy diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-deploy-diagnostics-${{ github.sha }}
+          path: .staging-evidence/
+          if-no-files-found: warn
+          retention-days: 30

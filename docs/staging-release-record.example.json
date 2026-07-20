@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "environment": "staging",
+  "accountId": "REPLACE_WITH_SELECTED_ACCOUNT_ID",
+  "gitRevision": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "operator": "release-operator",
+  "deployedAt": "2026-07-19T00:00:00.000Z",
+  "workers": {
+    "api": { "versionId": "REPLACE_WITH_API_VERSION_UUID", "deploymentId": "REPLACE_WITH_API_DEPLOYMENT_UUID" },
+    "web": { "versionId": "REPLACE_WITH_WEB_VERSION_UUID", "deploymentId": "REPLACE_WITH_WEB_DEPLOYMENT_UUID" }
+  },
+  "remoteSmoke": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "evidenceRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" },
+  "targetedChecks": {
+    "realtimeRevocation": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "evidenceRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" },
+    "quotas": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "evidenceRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" },
+    "killSwitches": {
+      "writes": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "beforeVersionId": "REPLACE_WITH_UUID", "disabledVersionId": "REPLACE_WITH_UUID", "restoredVersionId": "REPLACE_WITH_UUID", "blockedOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE", "safetyOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE", "restoredOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" },
+      "minting": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "beforeVersionId": "REPLACE_WITH_UUID", "disabledVersionId": "REPLACE_WITH_UUID", "restoredVersionId": "REPLACE_WITH_UUID", "blockedOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE", "safetyOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE", "restoredOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" },
+      "realtime": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "beforeVersionId": "REPLACE_WITH_UUID", "disabledVersionId": "REPLACE_WITH_UUID", "restoredVersionId": "REPLACE_WITH_UUID", "blockedOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE", "safetyOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE", "restoredOperationRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" }
+    },
+    "observability": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "evidenceRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" },
+    "rollback": { "status": "passed", "verifiedAt": "REPLACE_WITH_UTC_TIMESTAMP", "evidenceRef": "REPLACE_WITH_IMMUTABLE_HASHED_REFERENCE" }
+  },
+  "accepted": true
+}

@@ -39,6 +39,14 @@ AMETHYST_SMOKE_URL=<staging-api-origin> AMETHYST_WEB_URL=<staging-web-origin> bu
 
 Deploy the API first because the web Worker has a service binding to `amethyst-staging`. Record the git revision, both Worker version IDs and deployment IDs, selected account, operator, and UTC time. The automated smoke proves API and web health, MCP mutation with REST cross-surface visibility, complete Markdown, browser invite/session/logout, and agent-key revocation without logging document content. A release is not accepted until its deployment record also attaches the targeted realtime replay/revocation, quota, kill-switch, observability-query, and rollback-rehearsal evidence required by U7; those checks are not implied by a green automated smoke.
 
+Copy `docs/staging-release-record.example.json` into the protected release evidence location, replace every placeholder, and validate it before accepting the release:
+
+```sh
+bun run staging:record:check <release-record.json>
+```
+
+The verifier fails closed unless both Worker UUIDs, the remote smoke, realtime revocation, quotas, all three emergency-switch disable/safety/restore sequences, observability review, rollback rehearsal, and final acceptance are recorded. Every check needs a unique immutable evidence reference with a SHA-256 digest. It also rejects unknown or credential-shaped fields. The workflow's automatically uploaded `staging-deploy-diagnostics-*` artifact is explicitly a candidate diagnostic bundle, never an accepted release record; protected-environment approval and the completed record remain required.
+
 ### Emergency switches
 
 `WRITE_ENABLED`, `MINTING_ENABLED`, and `REALTIME_ENABLED` are fail-closed protected environment variables. Change one protected variable at a time and run the deployment workflow so later routine deployments preserve the selected emergency state. Record the prior Worker version and prior variable value before the rehearsal.

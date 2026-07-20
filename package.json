@@ -21,6 +21,7 @@
     "sdk:consumer-smoke": "bun run scripts/sdk-consumer-smoke.mjs",
     "staging:config": "bun run scripts/render-staging-wrangler.mjs",
     "staging:smoke": "bun run scripts/remote-smoke.mjs",
+    "staging:record:check": "bun run scripts/check-staging-release-record.mjs",
     "beta:proof:check": "bun run scripts/check-beta-proof.mjs",
     "beta:rehearsal": "vitest run test/beta/technology-rehearsal.test.ts",
     "web:dev": "bun run --cwd apps/web dev",
