@@ -15,11 +15,46 @@ export interface OrganizationInvitation {
   };
 }
 
+export interface VerificationEmail {
+  user: {
+    email: string;
+  };
+  url: string;
+  token: string;
+}
+
 export interface BetterAuthConfig {
   database: D1Database;
   secret: string;
   baseURL?: string;
+  /** Emails allowed to bootstrap a tenant during the private beta. */
+  betaOwnerEmails?: readonly string[];
+  sendVerificationEmail?: (message: VerificationEmail) => Promise<void>;
   sendOrganizationInvitation?: (invitation: OrganizationInvitation) => Promise<void>;
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+async function hasPendingInvitation(database: D1Database, email: string): Promise<boolean> {
+  const invitation = await database
+    .prepare(
+      'SELECT "expiresAt" FROM "invitation" WHERE lower("email") = ? AND "status" = ? ORDER BY "createdAt" DESC LIMIT 1',
+    )
+    .bind(normalizeEmail(email), "pending")
+    .first<{ expiresAt: number | string | Date }>();
+  if (!invitation) return false;
+
+  const expiresAt =
+    invitation.expiresAt instanceof Date
+      ? invitation.expiresAt
+      : new Date(
+          typeof invitation.expiresAt === "number" && invitation.expiresAt < 10_000_000_000
+            ? invitation.expiresAt * 1000
+            : invitation.expiresAt,
+        );
+  return Number.isFinite(expiresAt.getTime()) && expiresAt.getTime() > Date.now();
 }
 
 /**
@@ -34,14 +69,41 @@ export function createAmethystAuth(config: BetterAuthConfig) {
     throw new Error(`Better Auth secret must contain at least ${BETTER_AUTH_SECRET_MIN_LENGTH} characters.`);
   }
 
+  const betaOwnerEmails = new Set((config.betaOwnerEmails ?? []).map(normalizeEmail));
+  const emailAndPasswordEnabled = Boolean(config.sendVerificationEmail);
+
   return betterAuth({
     database: config.database,
     secret: config.secret,
     baseURL: config.baseURL,
+    emailAndPassword: {
+      enabled: emailAndPasswordEnabled,
+      requireEmailVerification: true,
+      autoSignIn: false,
+    },
+    ...(config.sendVerificationEmail
+      ? {
+          emailVerification: {
+            sendOnSignUp: true,
+            autoSignInAfterVerification: false,
+            sendVerificationEmail: config.sendVerificationEmail,
+          },
+          databaseHooks: {
+            user: {
+              create: {
+                before: async (user: { email: string }) =>
+                  betaOwnerEmails.has(normalizeEmail(user.email)) ||
+                  (await hasPendingInvitation(config.database, user.email)),
+              },
+            },
+          },
+        }
+      : {}),
     plugins: [
       organization({
         ac: tenantAccessControl,
         roles: tenantRoles,
+        allowUserToCreateOrganization: (user) => betaOwnerEmails.has(normalizeEmail(user.email)),
         requireEmailVerificationOnInvitation: true,
         ...(config.sendOrganizationInvitation
           ? { sendInvitationEmail: config.sendOrganizationInvitation }
