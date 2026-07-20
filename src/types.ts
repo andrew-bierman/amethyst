@@ -20,6 +20,14 @@ export interface Env {
   BETTER_AUTH_SECRET?: string;
   /** Canonical public Worker origin used for auth callbacks and redirects. */
   BETTER_AUTH_URL?: string;
+  /** Cloudflare Email Service binding used for verification and invitations. */
+  EMAIL?: SendEmail;
+  /** Verified sender address on the onboarded Cloudflare Email domain. */
+  AUTH_EMAIL_FROM?: string;
+  /** Public web application origin used in organization invitation links. */
+  AMETHYST_APP_URL?: string;
+  /** Comma-separated emails permitted to bootstrap private-beta tenants. */
+  AUTH_BETA_OWNER_EMAILS?: string;
   /** One Durable Object instance per document section. */
   SECTION_DO: DurableObjectNamespace<SectionDurableObject>;
   /** One Durable Object instance per document, coordinating its sections. */

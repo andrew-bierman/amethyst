@@ -21,6 +21,7 @@
     "MAX_SECTION_BYTES": "262144",
     "MAX_DOCUMENT_SECTIONS": "100"
   },
+  "send_email": [{ "name": "EMAIL" }],
   "durable_objects": {
     "bindings": [
       { "name": "SECTION_DO", "class_name": "SectionDurableObject" },
@@ -58,6 +59,7 @@
         "enabled": true,
         "logs": { "enabled": true, "invocation_logs": true }
       },
+      "send_email": [{ "name": "EMAIL" }],
       "durable_objects": {
         "bindings": [
           { "name": "SECTION_DO", "class_name": "SectionDurableObject" },
@@ -81,6 +83,7 @@
         "enabled": true,
         "logs": { "enabled": true, "invocation_logs": true }
       },
+      "send_email": [{ "name": "EMAIL" }],
       "durable_objects": {
         "bindings": [
           { "name": "SECTION_DO", "class_name": "SectionDurableObject" },

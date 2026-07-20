@@ -1,4 +1,5 @@
 import { createAmethystAuth } from "./auth/better-auth.ts";
+import { createAuthEmailDelivery } from "./auth/email.ts";
 import { getElysiaApi } from "./http/elysia.ts";
 import { handleApiRequest } from "./http/router.ts";
 import { authenticateRequest } from "./mcp/auth.ts";
@@ -71,10 +72,16 @@ function handleHumanAuthRequest(request: Request, env: Env): Promise<Response> |
     if (baseURL.pathname !== "/" || baseURL.search || baseURL.hash) {
       return safeError(503, "auth_unavailable", "Human authentication is not configured.");
     }
+    const emailDelivery =
+      env.EMAIL && env.AUTH_EMAIL_FROM?.trim() && env.AMETHYST_APP_URL?.trim()
+        ? createAuthEmailDelivery(env.EMAIL, env.AUTH_EMAIL_FROM, env.AMETHYST_APP_URL)
+        : undefined;
     return createAmethystAuth({
       database: env.AUTH_DB,
       secret: env.BETTER_AUTH_SECRET,
       baseURL: baseURL.origin,
+      betaOwnerEmails: env.AUTH_BETA_OWNER_EMAILS?.split(","),
+      ...(emailDelivery ?? {}),
     }).handler(request);
   } catch {
     return safeError(503, "auth_unavailable", "Human authentication is not configured.");
