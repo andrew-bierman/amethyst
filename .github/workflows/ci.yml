@@ -1,16 +1,23 @@
 name: CI
 
+# Public CI runs on all refs. Private CI runs on feat/amethyst-backend pushes and manual runs.
 on:
-  pull_request:
   push:
-    branches:
-      - feat/amethyst-backend
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
+    if: ${{ toJSON(github.event.repository.private) == 'false' || (github.ref == 'refs/heads/feat/amethyst-backend' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
