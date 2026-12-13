@@ -1,5 +1,6 @@
 name: Deploy staging
 
+# Keep deployment triggers separate from CI. Private deployments require feat/amethyst-backend.
 on:
   workflow_dispatch:
 
@@ -12,6 +13,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ toJSON(github.event.repository.private) == 'false' || (github.ref == 'refs/heads/feat/amethyst-backend' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: staging
