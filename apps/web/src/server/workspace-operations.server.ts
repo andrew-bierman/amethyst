@@ -27,7 +27,7 @@ export class WorkspaceError extends Error {
 const SAFE_MESSAGES: Readonly<Record<string, string>> = {
   unauthorized: "Your session has expired. Sign in again to continue.",
   tenant_required: "Choose an active organization before using the workspace.",
-  forbidden: "Only organization owners and administrators can issue agent keys.",
+  forbidden: "You do not have permission to do that.",
   invalid_request: "Check the supplied details and try again.",
   resource_not_found: "That document was not found, or you are not its owner.",
   conflict: "The request conflicts with the current state. Reload the page and try again.",
@@ -144,6 +144,7 @@ export interface ConnectedAgent {
 const MINT_MESSAGES = {
   conflict:
     "This agent already has a live key. Choose “It already has a key” to give it access to this document.",
+  forbidden: "Only organization owners and administrators can issue agent keys.",
 } as const;
 
 /**

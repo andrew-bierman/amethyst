@@ -48,7 +48,7 @@ Realtime resumes from the last acknowledged cursor. A bounded-history gap trigge
 - Mutations forward the server-held CSRF value and an exact API origin through the SDK.
 - Workspace requests forward only Better Auth cookies to the API. Workspace mutations also require the browser's `Origin` to match the web Worker, because the SDK replaces it with the API origin.
 - Invitation tokens and agent keys shown in the workspace stay in component state and are not stored by the web app.
-- Signing out from `/workspace` first revokes the document session in that browser and clears its cookies, so a document opened from the workspace does not stay editable after sign-out. Signing out from `/organizations` does not do this yet; that session ends on its own within an hour.
+- Signing out first revokes the document session in that browser and clears its cookies, so a document opened from the workspace does not stay editable after sign-out.
 - The web Worker emits CSP, frame, MIME, referrer, and permissions headers. Scripts, frames, objects, external connections, remote images, and unsafe form targets are denied by default.
 - Preview code does not use `dangerouslySetInnerHTML`. React escapes stored content; only parsed HTTP(S) links become active and receive `noopener noreferrer`.
 - Claims held by an unidentified participant are displayed but cannot be released by another browser participant.
