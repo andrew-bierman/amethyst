@@ -1,0 +1,27 @@
+.org-panel.ws-panel { width: min(860px, calc(100% - 2rem)); }
+.ws-panel h2 { font-family: Georgia, serif; font-size: 1.6rem; font-weight: 500; margin: 2.5rem 0 0; }
+.ws-panel h3 { margin: 0; overflow-wrap: anywhere; }
+.ws-header-actions { display: flex; align-items: center; gap: 1rem; }
+.ws-header-actions a { color: #69435a; text-underline-offset: .2em; }
+.ws-panel .auth-form textarea,
+.ws-panel .auth-form select { width: 100%; padding: .85rem; border: 1px solid #bbb1b5; border-radius: .4rem; background: white; font: inherit; }
+.ws-panel .auth-form textarea { resize: vertical; }
+.ws-documents { display: grid; gap: 1rem; list-style: none; margin: 1.25rem 0 0; padding: 0; }
+.ws-document { border: 1px solid #d8d1cc; border-radius: .45rem; padding: 1.1rem; }
+.ws-document-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: .75rem; }
+.ws-document-head .primary-button { flex: none; }
+.ws-document details { border-top: 1px solid #ddd4cf; padding: .75rem 0; }
+.ws-document summary { cursor: pointer; font-weight: 700; }
+.ws-document .auth-form { margin-top: .75rem; }
+.ws-status { color: #3b6349; margin: .75rem 0 0; }
+.ws-status:empty { margin: 0; }
+.ws-secret { background: #eee9e2; border-radius: .45rem; margin-top: 1rem; padding: 1rem; }
+.ws-secret label { display: block; font-weight: 700; margin-bottom: .5rem; }
+.ws-secret-row { display: flex; gap: .6rem; }
+.ws-secret-row input { flex: 1; min-width: 0; padding: .7rem; border: 1px solid #bbb1b5; border-radius: .4rem; background: white; font-family: ui-monospace, monospace; }
+.ws-secret-row button:not(.quiet) { border: 0; border-radius: .4rem; color: white; background: #69435a; padding: .7rem 1rem; font-weight: 700; }
+.ws-snippet pre { background: #242124; color: #f5eef2; border-radius: .35rem; overflow: auto; padding: 1rem; font-family: ui-monospace, monospace; font-size: .85rem; line-height: 1.5; }
+@media (max-width: 700px) {
+  .ws-document-head,
+  .ws-secret-row { flex-direction: column; align-items: stretch; }
+}
