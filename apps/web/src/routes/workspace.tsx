@@ -12,7 +12,7 @@ import {
 } from "../features/workspace/input";
 import stylesheet from "../features/workspace/workspace.css?url";
 import { humanSignOutFn, loadHumanAuthFn } from "../functions/human-auth.functions";
-import { createDocumentFn, loadWorkspaceFn } from "../functions/workspace.functions";
+import { createDocumentFn, endEditorSessionFn, loadWorkspaceFn } from "../functions/workspace.functions";
 
 export const Route = createFileRoute("/workspace")({
   loader: async () => {
@@ -45,6 +45,7 @@ function Workspace() {
   const initial = Route.useLoaderData();
   const createDocument = useServerFn(createDocumentFn);
   const signOut = useServerFn(humanSignOutFn);
+  const endEditorSession = useServerFn(endEditorSessionFn);
   const navigate = useNavigate();
   const attempt = useRef<CreateAttempt | null>(null);
   const [documents, setDocuments] = useState(initial.documents);
@@ -66,6 +67,8 @@ function Workspace() {
             onClick={async () => {
               setError("");
               try {
+                // A document opened from here keeps its own session; it must not outlive this sign-in.
+                await endEditorSession();
                 await signOut();
                 await navigate({ to: "/sign-in", search: { returnTo: "/workspace" } });
               } catch (cause) {

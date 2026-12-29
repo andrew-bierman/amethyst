@@ -10,9 +10,14 @@ import {
   portableIdentifier,
   sectionTitle,
 } from "../features/workspace/input";
-import { exchangeInvite } from "../server/amethyst.server";
-import { establishSession, privateResponse } from "../server/session.server";
-import { activeTenantId, humanClient, humanMutationClient } from "../server/workspace.server";
+import { browserClient, exchangeInvite } from "../server/amethyst.server";
+import { clearSession, establishSession, privateResponse, requireSession } from "../server/session.server";
+import {
+  activeTenantId,
+  humanClient,
+  humanMutationClient,
+  requireWebOrigin,
+} from "../server/workspace.server";
 import {
   connectAgent,
   createDocumentWithSections,
@@ -103,6 +108,23 @@ export const openInEditorFn = createServerFn({ method: "POST" })
       throw toWorkspaceError(cause);
     }
   });
+
+/**
+ * "Open in editor" starts a document session from the human session, so signing
+ * out of the workspace has to end that session as well.
+ */
+export const endEditorSessionFn = createServerFn({ method: "POST" }).handler(async () => {
+  privateResponse();
+  requireWebOrigin();
+  try {
+    const session = requireSession();
+    await browserClient(session.cookie, session.csrfToken).logoutBrowserSession();
+  } catch {
+    // No document session, or one the API has already ended. Its cookies are cleared either way.
+  }
+  clearSession();
+  return null;
+});
 
 export const connectAgentFn = createServerFn({ method: "POST" })
   .validator(

@@ -21,15 +21,23 @@ export function humanClient(): AmethystClient {
  * The SDK sends the API's own origin on mutations, which hides the browser's
  * origin from the API. Check it here instead, before any state changes.
  */
-export function humanMutationClient(): AmethystClient {
+export function requireWebOrigin(): void {
   if (!hasExactRequestOrigin(getRequest())) {
     throw new WorkspaceError("invalid_request", "This request did not come from the Amethyst web app.");
   }
+}
+
+export function humanMutationClient(): AmethystClient {
+  requireWebOrigin();
   return humanClient();
 }
 
 export async function activeTenantId(): Promise<string> {
   const { data } = await humanAuthRequest({ endpoint: "/get-session", method: "GET" });
+  // Better Auth answers a missing or expired session with null, not an error.
+  if (data === null) {
+    throw new WorkspaceError("unauthorized", "Your session has expired. Sign in again to continue.");
+  }
   const session = typeof data === "object" && data !== null && "session" in data ? data.session : undefined;
   const tenantId =
     typeof session === "object" && session !== null && "activeOrganizationId" in session
