@@ -7,6 +7,7 @@ import {
   createDocumentWithSections,
   loadWorkspace,
   toWorkspaceError,
+  WorkspaceError,
 } from "../src/server/workspace-operations.server";
 
 const apiError = (code: string) => Object.assign(new Error(`upstream detail for ${code}`), { code });
@@ -35,6 +36,23 @@ describe("toWorkspaceError", () => {
     const unknown = toWorkspaceError(new Error("SQLITE_CONSTRAINT secret"));
     expect(unknown.code).toBe("internal");
     expect(unknown.message).not.toContain("SQLITE");
+  });
+
+  it("does not echo an upstream code it has no safe message for", () => {
+    const error = toWorkspaceError(apiError("invalid_response"));
+    expect(error.code).toBe("internal");
+    expect(error.message).not.toContain("upstream detail");
+  });
+
+  it("lets a caller reword one code without changing the others", () => {
+    const overrides = { unauthorized: "The editor session could not be started." };
+    expect(toWorkspaceError(apiError("unauthorized"), overrides).message).toBe(overrides.unauthorized);
+    expect(toWorkspaceError(apiError("tenant_required"), overrides).message).toMatch(/active organization/);
+  });
+
+  it("keeps an error that is already safe", () => {
+    const safe = new WorkspaceError("rollback_failed", "Revoke the key through the API.");
+    expect(toWorkspaceError(safe, { rollback_failed: "ignored" })).toBe(safe);
   });
 });
 
@@ -96,6 +114,26 @@ describe("createDocumentWithSections", () => {
     });
   });
 
+  it("still returns the created document when its sections cannot be listed", async () => {
+    const api = fakeApi();
+    api.listSections.mockRejectedValue(apiError("internal"));
+    expect(await createDocumentWithSections(api, input)).toEqual({
+      docId: "doc_1",
+      title: "Plan",
+      missingSections: ["Overview", "Risks", "Scope"],
+    });
+    expect(api.createSection).not.toHaveBeenCalled();
+  });
+
+  it("does not read sections when none were requested", async () => {
+    const api = fakeApi();
+    expect(await createDocumentWithSections(api, { ...input, sections: [] })).toMatchObject({
+      missingSections: [],
+    });
+    expect(api.listSections).not.toHaveBeenCalled();
+    expect(api.createSection).not.toHaveBeenCalled();
+  });
+
   it("fails without touching sections when the document is not created", async () => {
     const api = fakeApi();
     api.createDocument.mockRejectedValue(apiError("service_unavailable"));
@@ -149,6 +187,51 @@ describe("connectAgent", () => {
     expect(api.addCollaborator).toHaveBeenCalledWith("doc_1", {
       agentId: await tenantPrincipalId("org-1", "repo-assistant"),
       role: "editor",
+    });
+  });
+
+  it("leaves the existing key alone when granting it access fails", async () => {
+    const api = fakeApi();
+    api.addCollaborator.mockRejectedValue(apiError("resource_not_found"));
+    await expect(
+      connectAgent(api, { ...input, credential: "existing", reason: "" }, activeTenant),
+    ).rejects.toMatchObject({ code: "resource_not_found" });
+    expect(api.revokeTenantAgentCredential).not.toHaveBeenCalled();
+  });
+
+  it("grants nothing to an existing key when the active organization is unknown", async () => {
+    const api = fakeApi();
+    const noTenant = async () => {
+      throw new WorkspaceError("tenant_required", "Choose an active organization.");
+    };
+    await expect(
+      connectAgent(api, { ...input, credential: "existing", reason: "" }, noTenant),
+    ).rejects.toMatchObject({ code: "tenant_required" });
+    expect(api.addCollaborator).not.toHaveBeenCalled();
+  });
+
+  it("derives the principal from the organization that issued the key", async () => {
+    const api = fakeApi();
+    const otherTenant = vi.fn(async () => "org-2");
+    await connectAgent(api, input, otherTenant);
+    expect(otherTenant).not.toHaveBeenCalled();
+    expect(api.addCollaborator).toHaveBeenCalledWith("doc_1", {
+      agentId: await tenantPrincipalId("org-1", "repo-assistant"),
+      role: "editor",
+    });
+  });
+
+  it("revokes a credential that arrives without its key and grants nothing", async () => {
+    const api = fakeApi();
+    api.mintTenantAgentCredential.mockResolvedValue({
+      tenantId: "org-1",
+      agentId: "repo-assistant",
+      credentialId: "cred_1",
+    });
+    await expect(connectAgent(api, input, activeTenant)).rejects.toMatchObject({ code: "internal" });
+    expect(api.addCollaborator).not.toHaveBeenCalled();
+    expect(api.revokeTenantAgentCredential).toHaveBeenCalledWith("repo-assistant", {
+      reason: expect.any(String),
     });
   });
 
