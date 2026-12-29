@@ -36,6 +36,8 @@ Add `--json` to print the result as JSON on stdout. Error messages always go to 
 
 Treat an invite token as a secret: do not run `invite` where stdout is kept in a shared log.
 
+`docs`, `sections` and `export` work with any role on the document. `status` needs the editor or owner role, and `invite` needs the owner role. Without the role, the server answers as if the document did not exist (exit code 4).
+
 ## How import splits a file
 
 - The leading H1 becomes the document title when it is the only H1. Otherwise pass `--title`. A `--title` value replaces that H1.
@@ -49,7 +51,11 @@ Export is the canonical projection plus a final newline. Every section title is 
 
 ## Resuming an import
 
-An import makes several requests. If one fails, the CLI prints an operation ID. Run the same command again with `--operation-id <id>` and an unchanged title to continue in the same document. Sections that already have content are reported as `existing` and never overwritten. The command stops if the document's sections do not match the file.
+An import makes several requests. If one fails after the document may have been created, the CLI prints an operation ID. Run the same command again with `--operation-id <id>` and an unchanged title to continue in the same document. Sections that already have content are reported as `existing` and never overwritten. The command stops if the document's sections do not match the file.
+
+An operation ID is 1 to 128 letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit. The server refuses to reuse one with a different title and reports that as a retryable `internal` error (exit code 7); retrying with the original title is what resolves it.
+
+The server limits the number of sections in a document and the size of each section (100 sections and 256 KiB in the checked-in configuration). An import that exceeds a limit stops part-way with exit code 6, and resuming it with the same file stops at the same place.
 
 A section is reported as `conflict`, and the command exits with code 5, when another participant edited it during the import. Read that section and apply the text deliberately.
 

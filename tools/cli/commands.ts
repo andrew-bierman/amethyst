@@ -242,14 +242,18 @@ async function importDocument(
   const operationId = command.operationId ?? `cli-import-${crypto.randomUUID()}`;
   const imported: ImportedSection[] = [];
   let docId: string;
+  let created = false;
   try {
     ({ docId } = await client.createDocument({ title, operationId }));
+    created = true;
     await importSections(client, docId, split.sections, (section) => {
       imported.push(section);
       if (!json) io.stderr(`${section.status}\t${plain(section.title)}\n`);
     });
   } catch (error) {
-    if (error instanceof AmethystApiError) {
+    // A create request that was refused outright left nothing to resume. One
+    // that failed in transit may still have been committed by the server.
+    if (error instanceof AmethystApiError && (created || error.retryable)) {
       io.stderr(
         `Import stopped after ${imported.length} of ${split.sections.length} sections. ` +
           `Resume with --operation-id ${plain(operationId)}\n`,
