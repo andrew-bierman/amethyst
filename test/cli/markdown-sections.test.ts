@@ -102,6 +102,15 @@ describe("splitMarkdownIntoSections", () => {
     ]);
   });
 
+  it("scans a long spaced thematic break in linear time", () => {
+    // An ambiguous fence pattern needs about 2^59 backtracking steps for this line.
+    const rule = Array.from({ length: 60 }, () => "-").join("  ");
+    expect(splitMarkdownIntoSections(markdown("## One", rule, "## Two", "End")).sections).toEqual([
+      { title: "One", markdown: rule },
+      { title: "Two", markdown: "End" },
+    ]);
+  });
+
   it("tolerates CRLF, a byte order mark, and YAML frontmatter", () => {
     const frontmatter = ["---", "owner: platform", "# comment", "---"];
     const source = [...frontmatter, "", "# Plan", "", "## One", "", "a", "", "## Two", "b", ""].join("\r\n");
