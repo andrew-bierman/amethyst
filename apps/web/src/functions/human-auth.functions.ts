@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { safeReturnTo, verificationToken } from "../features/auth/input";
+import { browserClient } from "../server/amethyst.server";
 import { humanAuthRequest } from "../server/human-auth.server";
+import { clearSession, requireSession } from "../server/session.server";
 
 const requiredText = (value: unknown, field: string, maxLength: number) => {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${field} is required.`);
@@ -172,7 +174,18 @@ export const acceptOrganizationInvitationFn = createServerFn({ method: "POST" })
     return null;
   });
 
+/**
+ * A document opened from the workspace has its own session, started from the
+ * human session, so every sign-out has to end that one as well.
+ */
 export const humanSignOutFn = createServerFn({ method: "POST" }).handler(async () => {
+  try {
+    const session = requireSession();
+    await browserClient(session.cookie, session.csrfToken).logoutBrowserSession();
+  } catch {
+    // No document session, or one the API has already ended. Its cookies are cleared either way.
+  }
+  clearSession();
   await humanAuthRequest({ endpoint: "/sign-out", method: "POST" });
   return null;
 });
