@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AmethystClient } from "../../../packages/sdk/src/client";
 import { toApplicationError } from "../../../src/application/errors";
@@ -100,6 +102,19 @@ describe("messages produced by the real sources", () => {
       gateway.request({ endpoint: "/get-session", method: "GET", requestContext: {} }),
     );
     expect(classifyRouteError(error)).toBe(kind);
+  });
+});
+
+describe("messages copied from sources these tests cannot call", () => {
+  // Read as text: the session guard needs a live request and the REST router needs the Workers runtime.
+  it.each<[string, string, RouteErrorKind]>([
+    ["../src/server/session.server.ts", "AUTH_REQUIRED", "session-expired"],
+    ["../../../src/http/router.ts", "Valid browser session is required.", "session-expired"],
+    ["../../../src/http/router.ts", "An active organization membership is required.", "tenant-required"],
+  ])("%s still sends %j", (path, message, kind) => {
+    const source = readFileSync(join(import.meta.dirname, path), "utf8");
+    expect(source).toContain(JSON.stringify(message));
+    expect(classifyRouteError(new Error(message))).toBe(kind);
   });
 });
 
