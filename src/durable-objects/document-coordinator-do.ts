@@ -144,10 +144,10 @@ interface CoordinatorState {
 export const STORAGE_KEY = "coordinator-state";
 
 /** Disconnect threshold for presence (R9): a `lastSeenAt` older than this is stale. */
-const DISCONNECT_THRESHOLD_MS = 10_000;
+export const DISCONNECT_THRESHOLD_MS = 10_000;
 
 /** Alarm sweep cadence -- comfortably under R9's 10s bound so staleness is caught in one sweep, not two (KTD4/Presence lifecycle). */
-const PRESENCE_SWEEP_INTERVAL_MS = 5_000;
+export const PRESENCE_SWEEP_INTERVAL_MS = 5_000;
 
 function emptyState(): CoordinatorState {
   return {
@@ -230,8 +230,10 @@ export class DocumentSectionLimitError extends Error {
 export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   #state: CoordinatorState | undefined;
   #ready: Promise<void>;
-  /** Mirrors whether a disconnect-sweep alarm is currently pending -- see `#ensureAlarmScheduled`. */
+  /** Mirrors whether a sweep/expiry alarm is currently pending -- see `#scheduleNextAlarm`. */
   #alarmScheduled = false;
+  /** Timestamp (ms) of the currently pending alarm, or `null` when none is scheduled. */
+  #scheduledAlarmAt: number | null = null;
   #broadcastCursor = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -253,6 +255,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
         migrated = true;
       }
       if (migrated) await ctx.storage.put(STORAGE_KEY, this.#state);
+      this.#scheduledAlarmAt = alarm;
       this.#alarmScheduled = alarm !== null;
     });
   }
@@ -285,21 +288,24 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       server.close(4008, "resync_document");
       return new Response(null, { status: 101, webSocket: client });
     }
+    const now = Date.now();
     const attachment: RealtimeAttachment = {
       principalId,
       acknowledgedCursor: afterCursor,
       sentCursor: replay.at(-1)?.cursor ?? afterCursor,
-      expiresAt: Date.now() + REALTIME_CONNECTION_TTL_MS,
+      expiresAt: now + REALTIME_CONNECTION_TTL_MS,
     };
     server.serializeAttachment(attachment);
     for (const event of replay) server.send(JSON.stringify({ type: "event", event }));
-    await this.ctx.storage.setAlarm(
-      Math.min(
-        (await this.ctx.storage.getAlarm()) ?? Date.now() + PRESENCE_SWEEP_INTERVAL_MS,
-        Date.now() + PRESENCE_SWEEP_INTERVAL_MS,
-        attachment.expiresAt,
-      ),
-    );
+    const existingAlarm = await this.ctx.storage.getAlarm();
+    if (
+      existingAlarm !== null &&
+      (this.#scheduledAlarmAt === null || existingAlarm < this.#scheduledAlarmAt)
+    ) {
+      this.#alarmScheduled = true;
+      this.#scheduledAlarmAt = existingAlarm;
+    }
+    await this.#scheduleNextAlarm(Math.min(now + PRESENCE_SWEEP_INTERVAL_MS, attachment.expiresAt));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -332,13 +338,35 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   override async webSocketClose(): Promise<void> {}
 
   override async webSocketError(socket: WebSocket): Promise<void> {
-    socket.close(1011, "realtime_error");
+    this.#closeSocket(socket, 1011, "realtime_error");
   }
 
   async closeRealtimeForPrincipal(principalId: string, reason = "access_revoked"): Promise<void> {
+    this.#closePrincipalSockets(principalId, reason);
+  }
+
+  #closeSocket(socket: WebSocket, code: number, reason: string, payload?: Record<string, unknown>): void {
+    if (payload !== undefined) {
+      try {
+        socket.send(JSON.stringify(payload));
+      } catch {
+        // The peer may already be gone; continue closing the socket.
+      }
+    }
+    try {
+      socket.close(code, reason);
+    } catch {
+      // The socket may already be closing or closed.
+    }
+  }
+
+  #closePrincipalSockets(principalId: string, reason = "access_revoked"): void {
     for (const socket of this.ctx.getWebSockets(principalId)) {
-      socket.send(JSON.stringify({ type: "close", reason, action: "reauthenticate" }));
-      socket.close(4003, reason);
+      this.#closeSocket(socket, 4003, reason, {
+        type: "close",
+        reason,
+        action: "reauthenticate",
+      });
     }
   }
 
@@ -357,7 +385,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
         // authoritative mutation result. One broken client must not turn an
         // already-committed operation into an apparent failure or prevent the
         // broadcast cursor from advancing.
-        this.#broadcastEvent(event);
+        this.#broadcastEvent(state, event);
       }
     }
     this.#broadcastCursor = state.eventCursor;
@@ -368,6 +396,59 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     if (!state.collaborators.includes(callerAgentId)) {
       throw new NotCollaboratorError(callerAgentId);
     }
+  }
+
+  /**
+   * Enforces collaborator membership and the required capability once at least
+   * one collaborator exists on the document; while the collaborator list is
+   * empty, the bootstrap call is permitted unconditionally.
+   */
+  #assertCollaboratorOrBootstrap(
+    state: CoordinatorState,
+    callerAgentId: string,
+    capability: DocumentCapability,
+  ): void {
+    if (state.collaborators.length === 0) return;
+    this.#assertCapability(state, callerAgentId, capability);
+  }
+
+  #ownerCount(state: CoordinatorState): number {
+    return state.collaborators.filter((id) => state.roles[id] === "owner").length;
+  }
+
+  #releaseClaimsForAgent(
+    state: CoordinatorState,
+    agentId: string,
+    actorId: string,
+    emitEvents = true,
+  ): boolean {
+    let released = false;
+    for (const [sectionId, claim] of Object.entries(state.claims)) {
+      if (claim.agentId !== agentId) continue;
+      delete state.claims[sectionId];
+      released = true;
+      if (emitEvents) {
+        this.#appendEvent(state, {
+          type: "claim",
+          operation: "claim_released",
+          actorId,
+          sectionId,
+        });
+      }
+    }
+    return released;
+  }
+
+  #removeCollaboratorState(
+    state: CoordinatorState,
+    agentId: string,
+    actorId: string,
+    emitClaimEvents: boolean,
+  ): void {
+    state.collaborators = state.collaborators.filter((id) => id !== agentId);
+    delete state.roles[agentId];
+    delete state.presence[agentId];
+    this.#releaseClaimsForAgent(state, agentId, actorId, emitClaimEvents);
   }
 
   #role(state: CoordinatorState, callerAgentId: string): DocumentRole {
@@ -421,23 +502,29 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   }
 
   /**
-   * Schedules the disconnect-sweep alarm (KTD4) if one isn't already
-   * pending. Deliberately does NOT push an already-scheduled alarm further
-   * out on every heartbeat -- that would let a busy agent's traffic delay
-   * detection of a DIFFERENT, genuinely stale agent past R9's 10s bound.
+   * Schedules the coordinator alarm for `targetAt` if no alarm is currently
+   * pending, or pulls an existing alarm earlier if `targetAt` precedes it.
+   * Deliberately does NOT push an already-scheduled alarm further out -- a
+   * busy agent's traffic must not delay detection of a different stale agent
+   * past R9's 10s bound or delay an earlier realtime WebSocket TTL expiry.
    *
-   * Tracked via an in-memory flag rather than a `ctx.storage.getAlarm()`
-   * read on every call: this method runs on every content read/write/claim/
-   * heartbeat (the system's actual hot path), and this instance is the only
-   * writer of its own alarm, so nothing external can invalidate the flag
-   * between calls. Initialized from storage once, in the constructor, so a
-   * post-hibernation wake still reflects a truly-pending alarm rather than
-   * assuming none exists.
+   * Tracked via `#alarmScheduled`/`#scheduledAlarmAt` rather than reading
+   * `ctx.storage.getAlarm()` on every hot-path call: this instance is the
+   * sole writer of its own alarm, and both fields are hydrated from storage
+   * once in the constructor after cold start or hibernation.
    */
-  async #ensureAlarmScheduled(): Promise<void> {
-    if (this.#alarmScheduled) return;
-    await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
+  async #scheduleNextAlarm(targetAt: number): Promise<void> {
+    if (this.#alarmScheduled && this.#scheduledAlarmAt !== null && this.#scheduledAlarmAt <= targetAt) {
+      return;
+    }
+    await this.ctx.storage.setAlarm(targetAt);
     this.#alarmScheduled = true;
+    this.#scheduledAlarmAt = targetAt;
+  }
+
+  /** Schedules the disconnect-sweep alarm (KTD4) if one isn't already pending sooner. */
+  async #ensureAlarmScheduled(): Promise<void> {
+    await this.#scheduleNextAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
   }
 
   /**
@@ -471,16 +558,21 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     }
   }
 
-  #broadcastEvent(event: DocumentEvent): void {
+  #broadcastEvent(state: CoordinatorState, event: DocumentEvent): void {
     for (const socket of this.ctx.getWebSockets()) {
       try {
         const attachment = socket.deserializeAttachment() as RealtimeAttachment | null;
         if (!attachment) continue;
-        if (event.operation === "collaborator_removed" && event.principalId === attachment.principalId)
-          continue;
+        // Never deliver post-revocation frames (e.g., claim_released,
+        // collaborator_removed, browser_grant_compensated) to a principal
+        // that is no longer a collaborator on this document.
+        if (!state.collaborators.includes(attachment.principalId)) continue;
         if (event.cursor - attachment.acknowledgedCursor > REALTIME_MAX_UNACKED) {
-          socket.send(JSON.stringify({ type: "close", reason: "slow_consumer", action: "resync_document" }));
-          socket.close(4009, "resync_document");
+          this.#closeSocket(socket, 4009, "resync_document", {
+            type: "close",
+            reason: "slow_consumer",
+            action: "resync_document",
+          });
           continue;
         }
         socket.send(JSON.stringify({ type: "event", event }));
@@ -489,11 +581,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       } catch {
         // The mutation is already durable. Drop only the failed subscriber;
         // reconnect/replay supplies its deterministic recovery path.
-        try {
-          socket.close(1011, "delivery_failed");
-        } catch {
-          // The peer may already be gone.
-        }
+        this.#closeSocket(socket, 1011, "delivery_failed");
       }
     }
   }
@@ -504,7 +592,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
    * concern). Bootstraps: a document with no collaborators yet has nobody to
    * check `callerAgentId` against, so the first call seeds the list
    * unconditionally; once at least one collaborator exists, only an
-   * existing collaborator may add another.
+   * existing owner may add or change roles.
    */
   async addCollaborator(
     agentId: string,
@@ -512,9 +600,9 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     role: DocumentRole = "editor",
   ): Promise<void> {
     const state = await this.#getState();
-    if (state.collaborators.length > 0) {
-      this.#assertCapability(state, callerAgentId, "document:administer");
-      if (role === "owner") throw new InvalidRoleAssignmentError();
+    this.#assertCollaboratorOrBootstrap(state, callerAgentId, "document:administer");
+    if (state.collaborators.length > 0 && role === "owner") {
+      throw new InvalidRoleAssignmentError();
     }
     if (!state.collaborators.includes(agentId)) {
       state.collaborators.push(agentId);
@@ -527,6 +615,9 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       });
       await this.#persist(state);
     } else if (state.roles[agentId] !== role && agentId !== callerAgentId) {
+      if (state.roles[agentId] === "owner" && this.#ownerCount(state) === 1) {
+        throw new LastOwnerError();
+      }
       state.roles[agentId] = role;
       this.#appendEvent(state, {
         type: "membership",
@@ -586,26 +677,10 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     const state = await this.#getState();
     this.#assertCapability(state, callerAgentId, "document:administer");
     if (!state.collaborators.includes(agentId)) return;
-    if (
-      state.roles[agentId] === "owner" &&
-      Object.values(state.roles).filter((role) => role === "owner").length === 1
-    ) {
+    if (state.roles[agentId] === "owner" && this.#ownerCount(state) === 1) {
       throw new LastOwnerError();
     }
-    state.collaborators = state.collaborators.filter((id) => id !== agentId);
-    delete state.roles[agentId];
-    delete state.presence[agentId];
-    for (const [sectionId, claim] of Object.entries(state.claims)) {
-      if (claim.agentId === agentId) {
-        delete state.claims[sectionId];
-        this.#appendEvent(state, {
-          type: "claim",
-          operation: "claim_released",
-          actorId: callerAgentId,
-          sectionId,
-        });
-      }
-    }
+    this.#removeCollaboratorState(state, agentId, callerAgentId, true);
     this.#appendEvent(state, {
       type: "membership",
       operation: "collaborator_removed",
@@ -613,7 +688,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       principalId: agentId,
     });
     await this.#persist(state);
-    await this.closeRealtimeForPrincipal(agentId);
+    this.#closePrincipalSockets(agentId);
   }
 
   /** Internal, narrowly-scoped rollback for failed browser invite exchange. */
@@ -622,12 +697,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     const state = await this.#getState();
     if (!state.collaborators.includes(agentId)) return;
     if (state.roles[agentId] === "owner") throw new Error("Browser owners cannot be compensated.");
-    state.collaborators = state.collaborators.filter((candidate) => candidate !== agentId);
-    delete state.roles[agentId];
-    delete state.presence[agentId];
-    for (const [sectionId, claim] of Object.entries(state.claims)) {
-      if (claim.agentId === agentId) delete state.claims[sectionId];
-    }
+    this.#removeCollaboratorState(state, agentId, "system", false);
     this.#appendEvent(state, {
       type: "membership",
       operation: "browser_grant_compensated",
@@ -635,14 +705,18 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       principalId: agentId,
     });
     await this.#persist(state);
-    await this.closeRealtimeForPrincipal(agentId, "grant_compensated");
+    this.#closePrincipalSockets(agentId, "grant_compensated");
   }
 
   async transferOwnership(newOwnerAgentId: string, callerAgentId: string): Promise<void> {
     const state = await this.#getState();
     this.#assertCapability(state, callerAgentId, "document:administer");
     this.#assertCollaborator(state, newOwnerAgentId);
-    for (const collaborator of state.collaborators) state.roles[collaborator] = "editor";
+    for (const collaborator of state.collaborators) {
+      if (state.roles[collaborator] === "owner") {
+        state.roles[collaborator] = "editor";
+      }
+    }
     state.roles[newOwnerAgentId] = "owner";
     this.#appendEvent(state, {
       type: "membership",
@@ -656,9 +730,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
   /** Sets the document's title. Same bootstrap rule as `addCollaborator`. */
   async setTitle(title: string, callerAgentId: string): Promise<void> {
     const state = await this.#getState();
-    if (state.collaborators.length > 0) {
-      this.#assertCollaborator(state, callerAgentId);
-    }
+    this.#assertCollaboratorOrBootstrap(state, callerAgentId, "document:edit");
     state.title = title;
     await this.#persist(state);
   }
@@ -713,6 +785,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
     this.#assertSectionExists(state, sectionId);
 
     state.sections = state.sections.filter((entry) => entry.sectionId !== sectionId);
+    delete state.claims[sectionId];
     this.#appendEvent(state, {
       type: "structure",
       operation: "section_deleted",
@@ -1076,24 +1149,31 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
    */
   override async alarm(): Promise<void> {
     const state = await this.#getState();
+    // The DO runtime has consumed the alarm that triggered this invocation.
+    this.#alarmScheduled = false;
+    this.#scheduledAlarmAt = null;
+
     const now = Date.now();
-    let realtimeConnectionsRemain = false;
+    let earliestSocketExpiry: number | undefined;
     const realtimeDisabled = this.env.REALTIME_ENABLED === "false";
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as RealtimeAttachment | null;
       if (realtimeDisabled || !attachment || attachment.expiresAt <= now) {
-        socket.send(
-          JSON.stringify({
+        this.#closeSocket(
+          socket,
+          realtimeDisabled ? 4010 : 4001,
+          realtimeDisabled ? "realtime_disabled" : "expired",
+          {
             type: "close",
             reason: realtimeDisabled ? "realtime_disabled" : "connection_expired",
             action: "reconnect",
-          }),
+          },
         );
-        socket.close(realtimeDisabled ? 4010 : 4001, realtimeDisabled ? "realtime_disabled" : "expired");
-      } else {
-        realtimeConnectionsRemain = true;
+      } else if (earliestSocketExpiry === undefined || attachment.expiresAt < earliestSocketExpiry) {
+        earliestSocketExpiry = attachment.expiresAt;
       }
     }
+
     let anyStillConnected = false;
     let changed = false;
 
@@ -1102,6 +1182,7 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       if (now - presence.lastSeenAt > DISCONNECT_THRESHOLD_MS) {
         presence.status = "disconnected";
         this.#appendEvent(state, { type: "presence", operation: "disconnected", actorId: agentId });
+        this.#releaseClaimsForAgent(state, agentId, agentId);
         changed = true;
       } else {
         anyStillConnected = true;
@@ -1115,12 +1196,17 @@ export class DocumentCoordinatorDurableObject extends DurableObject<Env> {
       await this.#persist(state);
     }
 
-    if (anyStillConnected || realtimeConnectionsRemain) {
-      await this.ctx.storage.setAlarm(Date.now() + PRESENCE_SWEEP_INTERVAL_MS);
-    } else {
-      // Mirrors the fact that no alarm remains pending -- the next
-      // heartbeat/claim/read/write call must re-schedule one itself.
-      this.#alarmScheduled = false;
+    const nextSweepAt = Date.now() + PRESENCE_SWEEP_INTERVAL_MS;
+    const nextPresenceSweepAt = anyStillConnected ? nextSweepAt : undefined;
+    const nextRealtimeCheckAt =
+      earliestSocketExpiry !== undefined ? Math.min(nextSweepAt, earliestSocketExpiry) : undefined;
+    const nextAlarmAt =
+      nextPresenceSweepAt !== undefined && nextRealtimeCheckAt !== undefined
+        ? Math.min(nextPresenceSweepAt, nextRealtimeCheckAt)
+        : (nextPresenceSweepAt ?? nextRealtimeCheckAt);
+
+    if (nextAlarmAt !== undefined) {
+      await this.#scheduleNextAlarm(nextAlarmAt);
     }
   }
 }
