@@ -32,9 +32,9 @@ export const STORAGE_KEY = "ydoc-state";
  * persisted under (KTD6/U8) -- see the class doc comment's "Persistence
  * hardening" section for the full design. `undefined`/absent means no
  * compaction has run yet, so every `baseVersion` since doc creation is still
- * valid.
+ * valid. Exported for test harness inspection, matching `STORAGE_KEY`.
  */
-const RETENTION_FLOOR_KEY = "retention-floor";
+export const RETENTION_FLOOR_KEY = "retention-floor";
 
 /**
  * The DO storage key a checkpoint snapshot, captured at the END of one
@@ -42,13 +42,13 @@ const RETENTION_FLOOR_KEY = "retention-floor";
  * active retention floor (and used as that tick's compaction boundary) at
  * the NEXT tick. This one-tick delay is what gives every `baseVersion` a
  * guaranteed minimum retention window (see `RETENTION_WINDOW_MS`'s doc
- * comment).
+ * comment). Exported for test harness inspection.
  */
-const PENDING_CHECKPOINT_KEY = "pending-compaction-checkpoint";
+export const PENDING_CHECKPOINT_KEY = "pending-compaction-checkpoint";
 export const CONTENT_OUTBOX_KEY = "content-event-outbox";
 export const CONTENT_SEQUENCE_KEY = "content-event-sequence";
 const CONTENT_DEAD_LETTER_KEY = "content-event-dead-letters";
-const COMPACTION_DUE_KEY = "compaction-due-at";
+export const COMPACTION_DUE_KEY = "compaction-due-at";
 const CONTENT_OUTBOX_LIMIT = 256;
 const CONTENT_MAX_ATTEMPTS = 8;
 const CONTENT_RETENTION_MS = 60 * 60 * 1000;
@@ -141,6 +141,14 @@ function encodeBaseVersion(version: BaseVersion): string {
 
 function decodeBaseVersion(token: string): BaseVersion {
   return base64ToBytes(token);
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  for (let index = 0; index < left.byteLength; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
 }
 
 /** The shape returned by `readMarkdown`/`updateMarkdown`. */
@@ -269,21 +277,32 @@ export class SectionDurableObject extends DurableObject<Env> {
     await this.ctx.storage.put(STORAGE_KEY, encodeSectionDoc(section));
   }
 
+  /** Earliest timestamp at which the next alarm needs to fire (compaction or outbox retry). */
+  #nextAlarmTime(): number {
+    const head = this.#contentOutbox[0];
+    const retryAt = head ? (head.nextAttemptAt ?? Date.now()) : undefined;
+    return retryAt !== undefined ? Math.min(this.#compactionDueAt, retryAt) : this.#compactionDueAt;
+  }
+
+  async #scheduleNextAlarm(): Promise<void> {
+    await this.ctx.storage.setAlarm(this.#nextAlarmTime());
+  }
+
   /**
-   * Schedules the compaction alarm (KTD6/U8) if one isn't already pending.
-   * Called on every hydration (cold start/hibernation wake) so a section
-   * that's never had an alarm fire yet (brand new, or restored from
-   * pre-U8 storage) still gets one scheduled, matching the pattern
-   * `document-coordinator-do.ts` uses for its presence-sweep alarm. Unlike
-   * that sweep, this alarm always reschedules itself indefinitely (see
-   * `alarm()`) rather than lapsing when the section goes quiet -- a
-   * compaction tick on an inactive section is cheap (nothing to compact),
-   * and always-scheduled is simpler to reason about than activity-gated.
+   * Schedules the compaction/outbox alarm (KTD6/U8) if none is pending or if
+   * an earlier deadline (persisted `#compactionDueAt` or pending outbox retry)
+   * precedes the stored alarm. Called on every hydration (cold start /
+   * hibernation wake) so a section restored after eviction or from pre-U8
+   * storage preserves its compaction cadence and outbox retry deadlines.
+   * Unlike `document-coordinator-do.ts`'s presence sweep, this alarm always
+   * reschedules itself indefinitely (see `alarm()`) rather than lapsing when
+   * the section goes quiet.
    */
   async #ensureCompactionAlarmScheduled(): Promise<void> {
+    const desired = this.#nextAlarmTime();
     const current = await this.ctx.storage.getAlarm();
-    if (current === null) {
-      await this.ctx.storage.setAlarm(Date.now() + RETENTION_WINDOW_MS);
+    if (current === null || desired < current) {
+      await this.ctx.storage.setAlarm(desired);
     }
   }
 
@@ -447,7 +466,7 @@ export class SectionDurableObject extends DurableObject<Env> {
         const retryDelayMs = Math.min(60_000, 1_000 * 2 ** (event.attempts - 1));
         event.nextAttemptAt = now + retryDelayMs;
         await this.ctx.storage.put(CONTENT_OUTBOX_KEY, this.#contentOutbox);
-        await this.ctx.storage.setAlarm(event.nextAttemptAt);
+        await this.#scheduleNextAlarm();
         logReconciliationLifecycle("retry_scheduled", event.attempts, retryDelayMs);
         return;
       }
@@ -498,7 +517,7 @@ export class SectionDurableObject extends DurableObject<Env> {
    * `subscribe` handler.
    */
   override async fetch(request: Request): Promise<Response> {
-    if (request.headers.get("Upgrade") !== "websocket") {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade request.", { status: 426 });
     }
 
@@ -534,40 +553,67 @@ export class SectionDurableObject extends DurableObject<Env> {
    * replaces `#section`/persisted storage without any additional locking.
    */
   override async alarm(): Promise<void> {
+    const section = await this.#getSection();
     await this.#drainContentOutbox();
     const now = Date.now();
     if (now < this.#compactionDueAt) {
-      const retryAt = this.#contentOutbox[0]?.nextAttemptAt ?? this.#compactionDueAt;
-      await this.ctx.storage.setAlarm(Math.min(retryAt, this.#compactionDueAt));
+      await this.#scheduleNextAlarm();
       return;
     }
-    const section = await this.#getSection();
 
+    const currentVersion = getBaseVersion(section);
     const pending = await this.ctx.storage.get<BaseVersion>(PENDING_CHECKPOINT_KEY);
-    if (pending !== undefined) {
+    const hasPendingPromotion =
+      pending !== undefined &&
+      (this.#retentionFloor === undefined || !bytesEqual(pending, this.#retentionFloor));
+
+    const storageUpdates: Record<string, unknown> = {};
+    let clearPendingCheckpoint = false;
+
+    if (hasPendingPromotion) {
+      const changedSincePending = !bytesEqual(currentVersion, pending);
       // Promote the checkpoint captured at the PREVIOUS tick into the
       // active retention floor, physically compacting everything older
       // than it out of the live doc.
       const compacted = compactSectionDoc(section, pending);
       this.#section = compacted;
-      this.#retentionFloor = pending;
-      await this.ctx.storage.put(STORAGE_KEY, encodeSectionDoc(compacted));
-      await this.ctx.storage.put(RETENTION_FLOOR_KEY, pending);
-    }
+      const compactedVersion = getBaseVersion(compacted);
+      const nextFloor = changedSincePending ? pending : compactedVersion;
+      this.#retentionFloor = nextFloor;
+      storageUpdates[STORAGE_KEY] = encodeSectionDoc(compacted);
+      storageUpdates[RETENTION_FLOOR_KEY] = nextFloor;
 
-    // Capture a fresh checkpoint now, to be promoted (and used as the next
-    // compaction's boundary) at the NEXT tick, `RETENTION_WINDOW_MS` from
-    // now.
-    const freshCheckpoint = getBaseVersion(this.#section!);
-    await this.ctx.storage.put(PENDING_CHECKPOINT_KEY, freshCheckpoint);
+      if (changedSincePending) {
+        // Edits arrived after `pending` was captured; stage the post-compaction
+        // snapshot for promotion at the NEXT tick so every `baseVersion` keeps
+        // at least one full `RETENTION_WINDOW_MS` before becoming stale.
+        storageUpdates[PENDING_CHECKPOINT_KEY] = compactedVersion;
+      } else {
+        // No edits arrived since `pending`; floor now matches live state, so
+        // clear the pending checkpoint and skip redundant writes on idle ticks.
+        clearPendingCheckpoint = true;
+      }
+    } else if (this.#retentionFloor === undefined || !bytesEqual(currentVersion, this.#retentionFloor)) {
+      // Capture a fresh checkpoint now, to be promoted (and used as the next
+      // compaction's boundary) at the NEXT tick, `RETENTION_WINDOW_MS` from
+      // now.
+      if (pending === undefined || !bytesEqual(currentVersion, pending)) {
+        storageUpdates[PENDING_CHECKPOINT_KEY] = currentVersion;
+      }
+    } else if (pending !== undefined) {
+      clearPendingCheckpoint = true;
+    }
 
     // Unlike the presence sweep in `document-coordinator-do.ts`, this alarm
     // always reschedules itself -- compaction needs to keep running for as
     // long as the section exists, not just while some transient condition
     // (a connected agent) holds.
     this.#compactionDueAt = now + RETENTION_WINDOW_MS;
-    await this.ctx.storage.put(COMPACTION_DUE_KEY, this.#compactionDueAt);
-    const retryAt = this.#contentOutbox[0]?.nextAttemptAt ?? this.#compactionDueAt;
-    await this.ctx.storage.setAlarm(Math.min(this.#compactionDueAt, retryAt));
+    storageUpdates[COMPACTION_DUE_KEY] = this.#compactionDueAt;
+    await this.ctx.storage.put(storageUpdates);
+    if (clearPendingCheckpoint) {
+      await this.ctx.storage.delete(PENDING_CHECKPOINT_KEY);
+    }
+    await this.#scheduleNextAlarm();
   }
 }
