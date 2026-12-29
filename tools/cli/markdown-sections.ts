@@ -142,8 +142,10 @@ const HTML_BLOCKS: ReadonlyArray<{ open: RegExp; close: RegExp }> = [
 function opaqueBlockEnd(lines: string[], start: number): number | undefined {
   const line = lines[start]!;
 
-  // A fence may open on the same line as its list marker ("- ```sh").
-  const fence = /^((?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*) {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
+  // A fence may open on the same line as its list marker ("- ```sh"). Each
+  // marker must take all the whitespace after it: otherwise a long spaced
+  // rule ("-  -  -  ...") can be divided in exponentially many ways.
+  const fence = /^((?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+(?![ \t]))*) {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
   if (fence) {
     const containerIndent = fence[1]!.length;
     const marker = fence[2]!;
