@@ -1,7 +1,11 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { STORAGE_KEY } from "../../src/durable-objects/document-coordinator-do.ts";
+import {
+  DISCONNECT_THRESHOLD_MS,
+  PRESENCE_SWEEP_INTERVAL_MS,
+  STORAGE_KEY,
+} from "../../src/durable-objects/document-coordinator-do.ts";
 import { expectRejection } from "../support/expect-rejection.ts";
 
 let counter = 0;
@@ -10,6 +14,26 @@ let counter = 0;
 function freshDoc() {
   counter += 1;
   return env.DOCUMENT_COORDINATOR_DO.getByName(`test-doc-${counter}`);
+}
+
+function closed(socket: WebSocket): Promise<CloseEvent> {
+  return new Promise((resolve) => socket.addEventListener("close", resolve, { once: true }));
+}
+
+async function connectRealtime(
+  stub: ReturnType<typeof freshDoc>,
+  principalId: string,
+  afterCursor = 0,
+): Promise<WebSocket> {
+  const response = await stub.fetch(
+    new Request(`https://coordinator/events?afterCursor=${afterCursor}`, {
+      headers: { upgrade: "websocket", "x-amethyst-principal-id": principalId },
+    }),
+  );
+  const socket = response.webSocket;
+  if (!socket) throw new Error("expected a WebSocket upgrade response");
+  socket.accept();
+  return socket;
 }
 
 describe("DocumentCoordinatorDurableObject", () => {
@@ -518,6 +542,325 @@ describe("DocumentCoordinatorDurableObject", () => {
       awareness = await stub.getAwarenessState("agent-a");
       expect(awareness).toHaveLength(1);
       expect(awareness[0]).toMatchObject({ agentId: "agent-a", status: "disconnected" });
+    });
+
+    it("restarts the disconnect-sweep alarm after the roster fully lapses and a new heartbeat arrives", async () => {
+      const stub = freshDoc();
+      await stub.addCollaborator("agent-a", "agent-a");
+      await stub.heartbeat("agent-a");
+
+      // First lapse: backdate presence, evict, and fire the sweep so the roster
+      // empties and the alarm stops rescheduling.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          presence: Record<string, { lastSeenAt: number }>;
+        };
+        stored.presence["agent-a"]!.lastSeenAt = Date.now() - DISCONNECT_THRESHOLD_MS - 1;
+        await state.storage.put(STORAGE_KEY, stored);
+      });
+      await evictDurableObject(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await stub.getAwarenessState("agent-a"))[0]).toMatchObject({
+        agentId: "agent-a",
+        status: "disconnected",
+      });
+
+      // Alarm must genuinely lapse once no agent remains connected.
+      expect(await runDurableObjectAlarm(stub)).toBe(false);
+      expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBeNull();
+
+      // Without evicting the live instance, a fresh heartbeat must observe the
+      // cleared `#alarmScheduled` flag and schedule a new sweep alarm.
+      await stub.heartbeat("agent-a");
+      expect((await stub.getAwarenessState("agent-a"))[0]).toMatchObject({
+        agentId: "agent-a",
+        status: "connected",
+      });
+      expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).not.toBeNull();
+
+      // Second sweep after the restart must fire and mark the agent disconnected again.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          presence: Record<string, { lastSeenAt: number }>;
+        };
+        stored.presence["agent-a"]!.lastSeenAt = Date.now() - DISCONNECT_THRESHOLD_MS - 1;
+        await state.storage.put(STORAGE_KEY, stored);
+      });
+      await evictDurableObject(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await stub.getAwarenessState("agent-a"))[0]).toMatchObject({
+        agentId: "agent-a",
+        status: "disconnected",
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(false);
+    });
+
+    it("auto-releases claims held by disconnected agents on disconnect sweep while preserving active agents' claims", async () => {
+      const stub = freshDoc();
+      await stub.initializeDocument("Claims Sweep", "agent-a");
+      await stub.addCollaborator("agent-b", "agent-a", "editor");
+      const s1 = await stub.createSection("Section One", undefined, "agent-a");
+      const s2 = await stub.createSection("Section Two", undefined, "agent-a");
+
+      await stub.claimSection(s1.sectionId, "agent-a");
+      await stub.claimSection(s2.sectionId, "agent-b");
+      expect(await stub.readClaims("agent-a")).toHaveLength(2);
+
+      // Backdate only agent-a past the disconnect threshold; agent-b remains fresh.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const stored = (await state.storage.get(STORAGE_KEY)) as {
+          presence: Record<string, { lastSeenAt: number }>;
+        };
+        stored.presence["agent-a"]!.lastSeenAt = Date.now() - DISCONNECT_THRESHOLD_MS - 1;
+        await state.storage.put(STORAGE_KEY, stored);
+      });
+      await evictDurableObject(stub);
+
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+      const awareness = await stub.getAwarenessState("agent-b");
+      expect(awareness).toContainEqual(
+        expect.objectContaining({ agentId: "agent-a", status: "disconnected" }),
+      );
+      expect(awareness).toContainEqual(expect.objectContaining({ agentId: "agent-b", status: "connected" }));
+
+      const remainingClaims = await stub.readClaims("agent-b");
+      expect(remainingClaims).toHaveLength(1);
+      expect(remainingClaims[0]).toMatchObject({ sectionId: s2.sectionId, agentId: "agent-b" });
+
+      const batch = await stub.readDocumentEvents(0, "agent-b");
+      expect(batch.status).toBe("events");
+      if (batch.status === "events") {
+        expect(batch.events).toContainEqual(
+          expect.objectContaining({ type: "presence", operation: "disconnected", actorId: "agent-a" }),
+        );
+        expect(batch.events).toContainEqual(
+          expect.objectContaining({
+            type: "claim",
+            operation: "claim_released",
+            actorId: "agent-a",
+            sectionId: s1.sectionId,
+          }),
+        );
+      }
+
+      // Alarm stays scheduled while agent-b remains connected.
+      expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).not.toBeNull();
+    });
+
+    it("coordinates realtime WebSocket TTL expiry and presence sweeps without clobbering either alarm", async () => {
+      const stub = freshDoc();
+      await stub.initializeDocument("Coexistence", "owner");
+      await stub.addCollaborator("editor", "owner", "editor");
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      let socket: WebSocket | undefined;
+      try {
+        const t0 = Date.now();
+        socket = await connectRealtime(stub, "editor", 0);
+
+        // WebSocket upgrade schedules an alarm and must synchronize `#alarmScheduled`.
+        const alarmAfterConnect = await runInDurableObject(stub, (_instance, state) =>
+          state.storage.getAlarm(),
+        );
+        expect(alarmAfterConnect).toBe(t0 + PRESENCE_SWEEP_INTERVAL_MS);
+
+        // A later heartbeat must NOT push out the earlier alarm set by `fetch()`.
+        vi.setSystemTime(t0 + 2_000);
+        await stub.heartbeat("owner");
+        const alarmAfterHeartbeat = await runInDurableObject(stub, (_instance, state) =>
+          state.storage.getAlarm(),
+        );
+        expect(alarmAfterHeartbeat).toBe(alarmAfterConnect);
+
+        // When a WebSocket expires sooner than the next presence sweep, `alarm()`
+        // must reschedule for the earliest socket `expiresAt`.
+        const shortExpiry = t0 + 3_500;
+        await runInDurableObject(stub, async (instance) => {
+          const context = (instance as unknown as { ctx: DurableObjectState }).ctx;
+          for (const server of context.getWebSockets()) {
+            const attachment = server.deserializeAttachment() as { expiresAt: number };
+            attachment.expiresAt = shortExpiry;
+            server.serializeAttachment(attachment);
+          }
+        });
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        const alarmForShortExpiry = await runInDurableObject(stub, (_instance, state) =>
+          state.storage.getAlarm(),
+        );
+        expect(alarmForShortExpiry).toBe(shortExpiry);
+
+        // Once the socket expires, it closes with 4001 while the connected
+        // presence keeps the presence-sweep alarm active.
+        vi.setSystemTime(shortExpiry + 1);
+        const socketClosed = closed(socket);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        expect((await socketClosed).code).toBe(4001);
+        expect((await stub.getAwarenessState("owner"))[0]).toMatchObject({
+          agentId: "owner",
+          status: "connected",
+        });
+        expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+          shortExpiry + 1 + PRESENCE_SWEEP_INTERVAL_MS,
+        );
+
+        // Once presence also lapses with no remaining sockets, the alarm lapses cleanly.
+        vi.setSystemTime(t0 + 2_000 + DISCONNECT_THRESHOLD_MS + 1);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        expect((await stub.getAwarenessState("owner"))[0]).toMatchObject({
+          agentId: "owner",
+          status: "disconnected",
+        });
+        expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBeNull();
+        expect(await runDurableObjectAlarm(stub)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        if (socket) {
+          try {
+            socket.close();
+          } catch {
+            // Already closed during the expiry assertion.
+          }
+        }
+      }
+    });
+  });
+
+  describe("roles, ownership, and revocation (P3)", () => {
+    it("removeCollaborator immediately closes all active WebSockets for the removed principal with 4003 and leaks no post-revocation frames", async () => {
+      const stub = freshDoc();
+      await stub.initializeDocument("Revocation", "owner");
+      await stub.addCollaborator("editor", "owner", "editor");
+      const section = await stub.createSection("Sensitive", undefined, "owner");
+      await stub.claimSection(section.sectionId, "editor");
+
+      const baseline = await stub.readDocumentEvents(0, "owner");
+      if (baseline.status !== "events") throw new Error("expected event batch");
+
+      const editorSocketA = await connectRealtime(stub, "editor", baseline.nextCursor);
+      const editorSocketB = await connectRealtime(stub, "editor", baseline.nextCursor);
+      const ownerSocket = await connectRealtime(stub, "owner", baseline.nextCursor);
+
+      const editorFramesA: Array<Record<string, unknown>> = [];
+      const editorFramesB: Array<Record<string, unknown>> = [];
+      const ownerFrames: Array<Record<string, unknown>> = [];
+      editorSocketA.addEventListener("message", (event) => {
+        editorFramesA.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+      });
+      editorSocketB.addEventListener("message", (event) => {
+        editorFramesB.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+      });
+      const ownerSawTwoEvents = new Promise<void>((resolve) => {
+        ownerSocket.addEventListener("message", (event) => {
+          ownerFrames.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+          if (ownerFrames.length >= 2) resolve();
+        });
+      });
+
+      const closedA = closed(editorSocketA);
+      const closedB = closed(editorSocketB);
+
+      try {
+        await stub.removeCollaborator("editor", "owner");
+
+        expect((await closedA).code).toBe(4003);
+        expect((await closedB).code).toBe(4003);
+        await ownerSawTwoEvents;
+
+        // Neither revoked socket may receive claim_released or collaborator_removed event frames.
+        const expectedCloseFrame = {
+          type: "close",
+          reason: "access_revoked",
+          action: "reauthenticate",
+        };
+        expect(editorFramesA).toEqual([expectedCloseFrame]);
+        expect(editorFramesB).toEqual([expectedCloseFrame]);
+
+        // Remaining collaborators still observe the claim release and membership removal.
+        expect(ownerFrames).toContainEqual(
+          expect.objectContaining({
+            type: "event",
+            event: expect.objectContaining({
+              type: "claim",
+              operation: "claim_released",
+              sectionId: section.sectionId,
+            }),
+          }),
+        );
+        expect(ownerFrames).toContainEqual(
+          expect.objectContaining({
+            type: "event",
+            event: expect.objectContaining({
+              type: "membership",
+              operation: "collaborator_removed",
+              principalId: "editor",
+            }),
+          }),
+        );
+
+        expect(await stub.readClaims("owner")).toEqual([]);
+        await stub.createSection("After Revocation", undefined, "owner");
+        expect(editorFramesA).toEqual([expectedCloseFrame]);
+        expect(editorFramesB).toEqual([expectedCloseFrame]);
+      } finally {
+        ownerSocket.close();
+        for (const ws of [editorSocketA, editorSocketB]) {
+          try {
+            ws.close();
+          } catch {
+            // Already closed by revocation.
+          }
+        }
+      }
+    });
+
+    it("enforces bootstrap guards, role transitions, last-owner protection, and preserves viewer roles across ownership transfer", async () => {
+      const stub = freshDoc();
+
+      // Bootstrap: setTitle is permitted before the first collaborator exists.
+      await stub.setTitle("Bootstrapped", "agent-a");
+      await stub.addCollaborator("agent-a", "agent-a");
+      await stub.addCollaborator("agent-b", "agent-a", "editor");
+      await stub.addCollaborator("agent-c", "agent-a", "viewer");
+
+      // Post-bootstrap guards on setTitle.
+      expect((await expectRejection(stub.setTitle("Hack", "intruder"))).name).toBe("NotCollaboratorError");
+      expect((await expectRejection(stub.setTitle("Viewer Edit", "agent-c"))).name).toBe(
+        "InsufficientCapabilityError",
+      );
+      await stub.setTitle("Editor Updated", "agent-b");
+      expect((await stub.getMetadata("agent-a")).title).toBe("Editor Updated");
+
+      // Role assignment restrictions and transitions.
+      expect((await expectRejection(stub.addCollaborator("agent-d", "agent-a", "owner"))).name).toBe(
+        "InvalidRoleAssignmentError",
+      );
+      expect((await expectRejection(stub.addCollaborator("agent-d", "agent-b", "editor"))).name).toBe(
+        "InsufficientCapabilityError",
+      );
+
+      await stub.addCollaborator("agent-b", "agent-a", "viewer");
+      expect(await stub.getRole("agent-b")).toBe("viewer");
+      await stub.addCollaborator("agent-b", "agent-a", "editor");
+      expect(await stub.getRole("agent-b")).toBe("editor");
+
+      // Last-owner protection.
+      expect((await expectRejection(stub.removeCollaborator("agent-a", "agent-a"))).name).toBe(
+        "LastOwnerError",
+      );
+
+      // Ownership transfer demotes the former owner to editor without escalating viewers.
+      await stub.transferOwnership("agent-b", "agent-a");
+      expect(await stub.getRole("agent-b")).toBe("owner");
+      expect(await stub.getRole("agent-a")).toBe("editor");
+      expect(await stub.getRole("agent-c")).toBe("viewer");
+
+      // New owner can remove the former owner, but still cannot remove itself as last owner.
+      await stub.removeCollaborator("agent-a", "agent-b");
+      expect((await stub.getMetadata("agent-b")).collaborators).toEqual(["agent-b", "agent-c"]);
+      expect((await expectRejection(stub.removeCollaborator("agent-b", "agent-b"))).name).toBe(
+        "LastOwnerError",
+      );
     });
   });
 });

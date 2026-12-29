@@ -26,7 +26,12 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { parseMarkdown } from "../../src/crdt/markdown-schema.ts";
-import { RETENTION_WINDOW_MS, STORAGE_KEY } from "../../src/durable-objects/section-do.ts";
+import {
+  RETENTION_FLOOR_KEY,
+  RETENTION_WINDOW_MS,
+  STORAGE_KEY,
+} from "../../src/durable-objects/section-do.ts";
+import { expectRejection } from "../support/expect-rejection.ts";
 
 let sectionCounter = 0;
 let docCounter = 0;
@@ -146,14 +151,17 @@ describe("scale harness: compaction (KTD6/U8)", () => {
     await stub.updateMarkdown("First revision.", v0.baseVersion);
 
     vi.useFakeTimers();
-    vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
-    // Two compaction ticks: the first captures a checkpoint AFTER v0 (since
-    // the write above already landed), the second promotes it, making
-    // `staleBase` (captured before that write) fall below the new floor.
-    await runDurableObjectAlarm(stub);
-    vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
-    await runDurableObjectAlarm(stub);
-    vi.useRealTimers();
+    try {
+      vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+      // Two compaction ticks: the first captures a checkpoint AFTER v0 (since
+      // the write above already landed), the second promotes it, making
+      // `staleBase` (captured before that write) fall below the new floor.
+      await runDurableObjectAlarm(stub);
+      vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+      await runDurableObjectAlarm(stub);
+    } finally {
+      vi.useRealTimers();
+    }
 
     const error = await stub.updateMarkdown("Stale write.", staleBase).catch((e: unknown) => e as Error);
     expect(error).toBeInstanceOf(Error);
@@ -162,6 +170,65 @@ describe("scale harness: compaction (KTD6/U8)", () => {
     const diffError = await stub.diffSince(staleBase).catch((e: unknown) => e as Error);
     expect(diffError).toBeInstanceOf(Error);
     expect((diffError as Error).name).toBe("BaseVersionTooStaleError");
+  });
+
+  it("compaction retention floor survives hibernation/eviction, still rejecting stale baseVersions while post-eviction edits converge", async () => {
+    const stub = freshSectionStub();
+    const v0 = await stub.readMarkdown();
+    const staleBase = v0.baseVersion;
+
+    const seeded = await stub.updateMarkdown("Alpha baseline.\n\nBeta baseline.", v0.baseVersion);
+    const revised = await stub.updateMarkdown("Alpha revised.\n\nBeta baseline.", seeded.baseVersion);
+    expect(revised.status).toBe("applied");
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const persistedFloor = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<Uint8Array>(RETENTION_FLOOR_KEY),
+    );
+    expect(persistedFloor).toBeInstanceOf(Uint8Array);
+    expect(persistedFloor!.byteLength).toBeGreaterThan(0);
+
+    // Evict the SectionDO so the retention floor must be rehydrated from durable storage.
+    await evictDurableObject(stub);
+
+    const staleUpdateErr = await expectRejection(
+      stub.updateMarkdown("Stale write after eviction.", staleBase),
+    );
+    expect(staleUpdateErr.name).toBe("BaseVersionTooStaleError");
+
+    const staleDiffErr = await expectRejection(stub.diffSince(staleBase));
+    expect(staleDiffErr.name).toBe("BaseVersionTooStaleError");
+
+    // Fresh concurrent disjoint edits anchored to the rehydrated version still converge.
+    const afterEviction = await stub.readMarkdown();
+    expect(afterEviction.markdown).toBe("Alpha revised.\n\nBeta baseline.");
+
+    const editA = await stub.updateMarkdown(
+      "Alpha post-eviction.\n\nBeta baseline.",
+      afterEviction.baseVersion,
+    );
+    const editB = await stub.updateMarkdown(
+      "Alpha revised.\n\nBeta post-eviction.",
+      afterEviction.baseVersion,
+    );
+    expect(editA.status).toBe("applied");
+    expect(editB.status).toBe("applied");
+    expect(editB.markdown).toContain("Alpha post-eviction.");
+    expect(editB.markdown).toContain("Beta post-eviction.");
+
+    // Converged post-eviction edits survive another eviction cycle intact.
+    await evictDurableObject(stub);
+    const finalRead = await stub.readMarkdown();
+    expect(finalRead.markdown).toBe(editB.markdown);
   });
 
   it("compaction running concurrently with an in-flight updateMarkdown does not lose or corrupt the write, regardless of execution order", async () => {

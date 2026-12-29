@@ -1,7 +1,17 @@
-import { evictDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
-import type { ChangeNotification } from "../../src/durable-objects/section-do.ts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  type ChangeNotification,
+  COMPACTION_DUE_KEY,
+  CONTENT_OUTBOX_KEY,
+  CONTENT_SEQUENCE_KEY,
+  PENDING_CHECKPOINT_KEY,
+  RETENTION_FLOOR_KEY,
+  RETENTION_WINDOW_MS,
+  STORAGE_KEY,
+} from "../../src/durable-objects/section-do.ts";
+import { sectionDoName } from "../../src/durable-objects/section-routing.ts";
 import { expectRejection } from "../support/expect-rejection.ts";
 
 let counter = 0;
@@ -268,6 +278,185 @@ describe("SectionDurableObject", () => {
 
       wsA.close();
       wsB.close();
+    });
+  });
+
+  describe("eviction resilience, compaction, and outbox recovery", () => {
+    it("recovers content and retention floor after eviction, rejecting stale baseVersions while accepting current edits", async () => {
+      const stub = freshStub();
+      const v0 = await stub.readMarkdown();
+      const v1 = await stub.updateMarkdown("First draft.", v0.baseVersion);
+      const v2 = await stub.updateMarkdown("First draft.\n\nSecond paragraph.", v1.baseVersion);
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const persistedFloor = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.get<Uint8Array>(RETENTION_FLOOR_KEY),
+      );
+      expect(persistedFloor).toBeInstanceOf(Uint8Array);
+      expect(persistedFloor!.byteLength).toBeGreaterThan(0);
+
+      await evictDurableObject(stub);
+
+      const afterEviction = await stub.readMarkdown();
+      expect(afterEviction.markdown).toBe(v2.markdown);
+
+      for (const staleBase of [v0.baseVersion, v1.baseVersion]) {
+        const updateError = await expectRejection(stub.updateMarkdown("Stale edit.", staleBase));
+        expect(updateError.name).toBe("BaseVersionTooStaleError");
+
+        const diffError = await expectRejection(stub.diffSince(staleBase));
+        expect(diffError.name).toBe("BaseVersionTooStaleError");
+      }
+
+      // The baseVersion at the retention floor remains valid for reads/writes.
+      const diffAtFloor = await stub.diffSince(v2.baseVersion);
+      expect(diffAtFloor.split("\n").every((line) => line.startsWith("  "))).toBe(true);
+
+      const v3 = await stub.updateMarkdown(
+        "First draft.\n\nSecond paragraph.\n\nPost-eviction addition.",
+        v2.baseVersion,
+      );
+      expect(v3.status).toBe("applied");
+      expect(v3.markdown).toContain("Post-eviction addition.");
+
+      await evictDurableObject(stub);
+      expect((await stub.readMarkdown()).markdown).toBe(v3.markdown);
+    });
+
+    it("skips redundant compaction writes on idle ticks and restores the compaction alarm from COMPACTION_DUE_KEY across eviction", async () => {
+      const stub = freshStub();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const v0 = await stub.readMarkdown();
+        await stub.updateMarkdown("Stable content.", v0.baseVersion);
+
+        // Tick 1 stages the pending checkpoint; Tick 2 promotes it into the
+        // retention floor and clears the pending checkpoint.
+        vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        vi.setSystemTime(Date.now() + RETENTION_WINDOW_MS);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+        const afterPromotion = await runInDurableObject(stub, async (_instance, state) => ({
+          pending: await state.storage.get<Uint8Array>(PENDING_CHECKPOINT_KEY),
+          dueAt: await state.storage.get<number>(COMPACTION_DUE_KEY),
+          alarm: await state.storage.getAlarm(),
+        }));
+        expect(afterPromotion.pending).toBeUndefined();
+        expect(afterPromotion.dueAt).toBeDefined();
+        expect(afterPromotion.alarm).toBe(afterPromotion.dueAt);
+
+        // Simulate a missing alarm across eviction: hydration must restore the
+        // persisted COMPACTION_DUE_KEY deadline rather than delaying another full window.
+        await runInDurableObject(stub, async (_instance, state) => {
+          await state.storage.deleteAlarm();
+        });
+        await evictDurableObject(stub);
+        await stub.readMarkdown();
+
+        const restoredAlarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+        expect(restoredAlarm).toBe(afterPromotion.dueAt);
+
+        // Tick 3 with no edits since the active floor must only advance COMPACTION_DUE_KEY
+        // and skip redundant STORAGE_KEY / RETENTION_FLOOR_KEY / PENDING_CHECKPOINT_KEY writes.
+        vi.setSystemTime(afterPromotion.dueAt!);
+        await runInDurableObject(stub, async (instance, state) => {
+          const putSpy = vi.spyOn(state.storage, "put");
+          try {
+            await instance.alarm();
+            expect(putSpy).toHaveBeenCalledTimes(1);
+            const written = putSpy.mock.calls[0]?.[0];
+            expect(written).toEqual({
+              [COMPACTION_DUE_KEY]: afterPromotion.dueAt! + RETENTION_WINDOW_MS,
+            });
+            expect(written).not.toHaveProperty(STORAGE_KEY);
+            expect(written).not.toHaveProperty(RETENTION_FLOOR_KEY);
+            expect(written).not.toHaveProperty(PENDING_CHECKPOINT_KEY);
+          } finally {
+            putSpy.mockRestore();
+          }
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drains a persisted content outbox across eviction and restores the compaction alarm afterward", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const docId = `section-outbox-${crypto.randomUUID()}`;
+        const coordinator = env.DOCUMENT_COORDINATOR_DO.getByName(docId);
+        await coordinator.initializeDocument("Outbox Recovery", "owner");
+        const section = await coordinator.createSection("Body", undefined, "owner");
+        const sectionStub = env.SECTION_DO.getByName(sectionDoName(docId, section.sectionId));
+        const snapshot = await sectionStub.readMarkdown();
+
+        const compactionDueAt = await runInDurableObject(sectionStub, (_instance, state) =>
+          state.storage.get<number>(COMPACTION_DUE_KEY),
+        );
+        expect(compactionDueAt).toBeDefined();
+
+        const retryAt = Date.now() + 1_000;
+        await runInDurableObject(sectionStub, async (_instance, state) => {
+          await state.storage.put(CONTENT_OUTBOX_KEY, [
+            {
+              sequence: 1,
+              docId,
+              sectionId: section.sectionId,
+              actorId: "owner",
+              baseVersion: snapshot.baseVersion,
+              createdAt: Date.now(),
+              attempts: 1,
+              nextAttemptAt: retryAt,
+            },
+          ]);
+          await state.storage.put(CONTENT_SEQUENCE_KEY, 1);
+        });
+
+        await evictDurableObject(sectionStub);
+        await sectionStub.readMarkdown();
+
+        // Hydration pulls the alarm earlier to the pending outbox retry deadline.
+        const alarmBeforeDrain = await runInDurableObject(sectionStub, (_instance, state) =>
+          state.storage.getAlarm(),
+        );
+        expect(alarmBeforeDrain).toBe(retryAt);
+
+        vi.setSystemTime(retryAt + 1);
+        expect(await runDurableObjectAlarm(sectionStub)).toBe(true);
+
+        const afterDrain = await runInDurableObject(sectionStub, async (_instance, state) => ({
+          outbox: await state.storage.get<unknown[]>(CONTENT_OUTBOX_KEY),
+          alarm: await state.storage.getAlarm(),
+        }));
+        expect(afterDrain.outbox).toEqual([]);
+        expect(afterDrain.alarm).toBe(compactionDueAt);
+
+        const batch = await coordinator.readDocumentEvents(0, "owner");
+        expect(batch.status).toBe("events");
+        if (batch.status === "events") {
+          expect(batch.events).toContainEqual(
+            expect.objectContaining({
+              type: "content",
+              operation: "section_updated",
+              sectionId: section.sectionId,
+              actorId: "owner",
+              baseVersion: snapshot.baseVersion,
+            }),
+          );
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });
