@@ -190,6 +190,18 @@ describe("amethyst CLI", () => {
     });
   });
 
+  it("does not suggest resuming an import whose document was refused", async () => {
+    const agent = await credentials("refused");
+    const result = await run(["import", "plan.md", "--operation-id", "not a portable id"], {
+      env: agent,
+      files: new Map([["plan.md", PLAN]]),
+    });
+    expect(result.exitCode).toBe(EXIT.rejected);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("(invalid_request)");
+    expect(result.stderr).not.toContain("Resume with");
+  });
+
   it("shows claims and presence, and creates browser invites", async () => {
     const agent = await credentials("status");
     const files = new Map([["plan.md", PLAN]]);
