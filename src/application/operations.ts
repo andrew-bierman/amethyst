@@ -1,3 +1,4 @@
+import { isHumanSubject } from "../auth/human-subject.ts";
 import { tenantRoles } from "../auth/permissions.ts";
 import { LEGACY_TENANT_ID, type TenantId } from "../auth/tenant.ts";
 import {
@@ -73,6 +74,15 @@ export class AmethystApplication {
         !role?.authorize({ agentCredential: [permission] }).success
       ) {
         throw new ApplicationError("forbidden", "Tenant administrator permission is required.");
+      }
+      // Agent labels share a principal namespace with people and browser
+      // identities, so those identifiers can never be issued a key. Revocation
+      // stays open so a reserved label that already holds a key can be cleaned up.
+      if (
+        action !== "revoke" &&
+        (agentId.startsWith("browser:") || (await isHumanSubject(this.env, agentId)))
+      ) {
+        throw new ApplicationError("invalid_request", "This agent identifier is reserved.");
       }
       const registry = this.env.REGISTRY_DO.getByName(REGISTRY_NAME);
       const result =

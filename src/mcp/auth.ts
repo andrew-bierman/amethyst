@@ -25,6 +25,7 @@
  * needing to drive a full MCP protocol session.
  */
 
+import { isHumanSubject } from "../auth/human-subject.ts";
 import { LEGACY_TENANT_ID, tenantIdSchema, tenantPrincipalId } from "../auth/tenant.ts";
 import type { Env } from "../types.ts";
 import { REGISTRY_NAME } from "./tools/shared.ts";
@@ -67,7 +68,9 @@ export async function authenticateRequest(request: Request, env: Env): Promise<A
   const registry = env.REGISTRY_DO.getByName(REGISTRY_NAME);
   const tenantId = parsedTenant.data;
   const valid = await registry.validateApiKey(agentId, presentedKey, tenantId);
-  if (!valid) {
+  // A tenant key whose label is a person's user id would resolve to that
+  // person's principal. Such a key is refused even if one was ever stored.
+  if (!valid || (tenantId !== LEGACY_TENANT_ID && (await isHumanSubject(env, agentId)))) {
     return { ok: false, message: "Invalid API key for the given agent id." };
   }
 

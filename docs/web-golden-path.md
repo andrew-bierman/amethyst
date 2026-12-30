@@ -24,7 +24,7 @@ The API and web workers are intentionally separate. Configure the local `AMETHYS
 4. Invite a person as an editor or viewer. The one-time token is shown once and expires after the chosen time, up to 24 hours.
 5. Connect an agent. Organization owners and administrators can issue a new key, which requires an audit reason and is shown once. A document owner can also give access to an agent that already has a key. If a new key is issued but the document grant fails, the Worker revokes that key.
 
-Agent keys authenticate as an opaque principal derived from the organization and the agent ID, and document membership stores that principal rather than the visible label. The web Worker derives it when it grants access. A direct `addCollaborator` call for an organization's agent must pass the derived principal too, not the label.
+Agent keys authenticate as an opaque principal derived from the organization and the agent ID, and document membership stores that principal rather than the visible label. The web Worker derives it when it grants access. A direct `addCollaborator` call for an organization's agent must pass the derived principal too, not the label. An agent ID cannot be a person's user ID or start with `browser:`; those identifiers are reserved, and a key is neither issued nor accepted for them.
 
 ## Join and collaborate
 
