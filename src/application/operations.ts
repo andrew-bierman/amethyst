@@ -59,6 +59,16 @@ export class AmethystApplication {
     }
   }
 
+  #requireRealtimeEnabled(): void {
+    if (this.env.REALTIME_ENABLED !== "true") {
+      throw new ApplicationError(
+        "service_unavailable",
+        "Realtime connections are temporarily disabled.",
+        true,
+      );
+    }
+  }
+
   async #manageAgentCredential(
     action: "mint" | "rotate" | "revoke",
     input: unknown,
@@ -125,6 +135,7 @@ export class AmethystApplication {
 
   getDocumentEvents(input: unknown, caller: CallerContext): Promise<DocumentEventBatch> {
     return executeApplicationOperation(async () => {
+      this.#requireRealtimeEnabled();
       const { docId, afterCursor } = documentEventsInputSchema.parse(input);
       if (!(await this.env.REGISTRY_DO.getByName(REGISTRY_NAME).hasDocument(docId))) {
         throw new ApplicationError("resource_not_found", "The requested resource was not found.");
@@ -367,6 +378,7 @@ export class AmethystApplication {
 
   subscribe(input: unknown, caller: CallerContext): Promise<AsyncIterable<ChangeNotification>> {
     return executeApplicationOperation(async () => {
+      this.#requireRealtimeEnabled();
       const { docId, sectionId } = sectionIdInputSchema.parse(input);
       const coordinator = await this.#document(docId, caller);
       await coordinator.assertSectionReadable(sectionId, caller.principalId);
