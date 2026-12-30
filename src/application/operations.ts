@@ -1,3 +1,4 @@
+import { isHumanSubject } from "../auth/human-subject.ts";
 import { tenantRoles } from "../auth/permissions.ts";
 import { LEGACY_TENANT_ID, type TenantId } from "../auth/tenant.ts";
 import {
@@ -58,6 +59,16 @@ export class AmethystApplication {
     }
   }
 
+  #requireRealtimeEnabled(): void {
+    if (this.env.REALTIME_ENABLED !== "true") {
+      throw new ApplicationError(
+        "service_unavailable",
+        "Realtime connections are temporarily disabled.",
+        true,
+      );
+    }
+  }
+
   async #manageAgentCredential(
     action: "mint" | "rotate" | "revoke",
     input: unknown,
@@ -73,6 +84,15 @@ export class AmethystApplication {
         !role?.authorize({ agentCredential: [permission] }).success
       ) {
         throw new ApplicationError("forbidden", "Tenant administrator permission is required.");
+      }
+      // Agent labels share a principal namespace with people and browser
+      // identities, so those identifiers can never be issued a key. Revocation
+      // stays open so a reserved label that already holds a key can be cleaned up.
+      if (
+        action !== "revoke" &&
+        (agentId.startsWith("browser:") || (await isHumanSubject(this.env, agentId)))
+      ) {
+        throw new ApplicationError("invalid_request", "This agent identifier is reserved.");
       }
       const registry = this.env.REGISTRY_DO.getByName(REGISTRY_NAME);
       const result =
@@ -115,6 +135,7 @@ export class AmethystApplication {
 
   getDocumentEvents(input: unknown, caller: CallerContext): Promise<DocumentEventBatch> {
     return executeApplicationOperation(async () => {
+      this.#requireRealtimeEnabled();
       const { docId, afterCursor } = documentEventsInputSchema.parse(input);
       if (!(await this.env.REGISTRY_DO.getByName(REGISTRY_NAME).hasDocument(docId))) {
         throw new ApplicationError("resource_not_found", "The requested resource was not found.");
@@ -357,6 +378,7 @@ export class AmethystApplication {
 
   subscribe(input: unknown, caller: CallerContext): Promise<AsyncIterable<ChangeNotification>> {
     return executeApplicationOperation(async () => {
+      this.#requireRealtimeEnabled();
       const { docId, sectionId } = sectionIdInputSchema.parse(input);
       const coordinator = await this.#document(docId, caller);
       await coordinator.assertSectionReadable(sectionId, caller.principalId);

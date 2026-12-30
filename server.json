@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.andrew-bierman/amethyst",
+  "title": "Amethyst",
+  "description": "Collaborative markdown backend where AI agents read, write, and claim sections concurrently",
+  "repository": {
+    "url": "https://github.com/andrew-bierman/amethyst",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{host}/mcp",
+      "variables": {
+        "host": {
+          "description": "Hostname of your Amethyst Cloudflare Worker deployment, e.g. amethyst.example.workers.dev",
+          "isRequired": true
+        }
+      },
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Amethyst agent API key, sent as \"Bearer <api-key>\"",
+          "value": "Bearer {api_key}",
+          "isRequired": true,
+          "isSecret": true,
+          "variables": {
+            "api_key": {
+              "description": "Agent API key issued by the Amethyst operator plane",
+              "isRequired": true,
+              "isSecret": true
+            }
+          }
+        },
+        {
+          "name": "x-amethyst-agent-id",
+          "description": "External agent label the API key was issued for",
+          "isRequired": true
+        },
+        {
+          "name": "x-amethyst-tenant-id",
+          "description": "Organization ID the API key belongs to; omit only for legacy private-beta credentials",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

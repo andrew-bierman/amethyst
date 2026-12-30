@@ -51,7 +51,7 @@ export function toApplicationError(error: unknown): ApplicationError {
       error,
     );
   }
-  if (["OverlappingChangesError"].includes(name)) {
+  if (["OverlappingChangesError", "MarkdownConflictError"].includes(name)) {
     return new ApplicationError(
       "conflict",
       "The update conflicts with current content; re-read and retry.",
