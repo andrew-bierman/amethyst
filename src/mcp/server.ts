@@ -14,7 +14,7 @@
  * `this.props.callerAgentId` -- it never sees a raw API key.
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { z } from "zod";
 import { ApplicationError } from "../application/errors.ts";
@@ -91,6 +91,152 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
   }
 
   async init(): Promise<void> {
+    // --- resources ----------------------------------------------------
+    // Authenticated via the same session props as tools: every read/list
+    // goes through AmethystApplication with this.#caller(), so a resource
+    // never leaks a document or section to a non-collaborator.
+    this.server.registerResource(
+      "document",
+      new ResourceTemplate("amethyst://documents/{docId}", {
+        list: async () => {
+          const docs = await this.#application().listDocuments(this.#caller());
+          return {
+            resources: docs.map((doc) => ({
+              uri: `amethyst://documents/${doc.docId}`,
+              name: doc.title,
+              mimeType: "application/json",
+            })),
+          };
+        },
+      }),
+      {
+        title: "Document metadata",
+        description: "Title, section count and collaborators for one document (never section content).",
+        mimeType: "application/json",
+      },
+      async (_uri, variables) => {
+        const metadata = await this.#application().getDocumentMetadata(
+          { docId: variables.docId },
+          this.#caller(),
+        );
+        return {
+          contents: [
+            {
+              uri: `amethyst://documents/${variables.docId}`,
+              mimeType: "application/json",
+              text: JSON.stringify(metadata),
+            },
+          ],
+        };
+      },
+    );
+
+    this.server.registerResource(
+      "section",
+      new ResourceTemplate("amethyst://documents/{docId}/sections/{sectionId}", {
+        list: async () => {
+          const resources: { uri: string; name: string; mimeType: string }[] = [];
+          for (const doc of await this.#application().listDocuments(this.#caller())) {
+            try {
+              const sections = await this.#application().listSections({ docId: doc.docId }, this.#caller());
+              for (const section of sections) {
+                resources.push({
+                  uri: `amethyst://documents/${doc.docId}/sections/${section.sectionId}`,
+                  name: section.title,
+                  mimeType: "text/markdown",
+                });
+              }
+            } catch {
+              // A stale registry entry must not hide every other section.
+            }
+          }
+          return { resources };
+        },
+      }),
+      {
+        title: "Section markdown",
+        description: "One section's markdown content, readable only by collaborators.",
+        mimeType: "text/markdown",
+      },
+      async (_uri, variables) => {
+        const section = await this.#application().readSection(
+          { docId: variables.docId, sectionId: variables.sectionId },
+          this.#caller(),
+        );
+        return {
+          contents: [
+            {
+              uri: `amethyst://documents/${variables.docId}/sections/${variables.sectionId}`,
+              mimeType: "text/markdown",
+              text: section.markdown,
+            },
+          ],
+        };
+      },
+    );
+
+    // --- prompts -------------------------------------------------------
+    this.server.registerPrompt(
+      "review_section",
+      {
+        title: "Review a section",
+        description:
+          "Read one section and review it for correctness, clarity and consistency with the rest of the document.",
+        argsSchema: { docId: z.string(), sectionId: z.string() },
+      },
+      async ({ docId, sectionId }) => ({
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: `Review section ${sectionId} of document ${docId}: call read_section first, then report concrete issues with suggested fixes. Do not edit the section unless asked.`,
+            },
+          },
+        ],
+      }),
+    );
+    this.server.registerPrompt(
+      "edit_section",
+      {
+        title: "Edit a section",
+        description:
+          "Claim a section, read its current baseVersion, then update it with update_section using that baseVersion.",
+        argsSchema: { docId: z.string(), sectionId: z.string() },
+      },
+      async ({ docId, sectionId }) => ({
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: `Edit section ${sectionId} of document ${docId}: call claim_section, then read_section to get the current baseVersion, make the requested change, and call update_section with that baseVersion. On a conflict, re-read and retry.`,
+            },
+          },
+        ],
+      }),
+    );
+    this.server.registerPrompt(
+      "coordinate_document",
+      {
+        title: "Coordinate a document",
+        description:
+          "Survey a document's sections, claims and presence before deciding who should edit what.",
+        argsSchema: { docId: z.string() },
+      },
+      async ({ docId }) => ({
+        messages: [
+          {
+            role: "user" as const,
+            content: {
+              type: "text" as const,
+              text: `Coordinate document ${docId}: call list_sections, read_claims and get_awareness_state, then propose a division of work that avoids two agents editing the same section.`,
+            },
+          },
+        ],
+      }),
+    );
+
     // --- documents.ts (U7) ---------------------------------------------
 
     this.server.registerTool(
@@ -439,18 +585,24 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
           const iterator = stream[Symbol.asyncIterator]();
           const notifications: ChangeNotification[] = [];
           const deadline = Date.now() + (waitMs ?? DEFAULT_SUBSCRIBE_WAIT_MS);
-
+          const signal = extra.signal;
+          let onAbort: (() => void) | undefined;
+          const abortPromise = new Promise<IteratorResult<ChangeNotification>>((resolve) => {
+            if (!signal) return;
+            onAbort = () => resolve({ value: undefined, done: true });
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+          });
           try {
-            while (Date.now() < deadline) {
+            while (!signal?.aborted && Date.now() < deadline) {
               const remaining = deadline - Date.now();
               let timer: ReturnType<typeof setTimeout> | undefined;
               const timeout = new Promise<IteratorResult<ChangeNotification>>((resolve) => {
                 timer = setTimeout(() => resolve({ value: undefined, done: true }), remaining);
               });
-              const result = await Promise.race([iterator.next(), timeout]);
+              const result = await Promise.race([iterator.next(), timeout, abortPromise]);
               if (timer !== undefined) clearTimeout(timer);
               if (result.done) break;
-
               notifications.push(result.value);
               await extra.sendNotification({
                 method: "notifications/message",
@@ -458,9 +610,9 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
               });
             }
           } finally {
+            if (signal && onAbort) signal.removeEventListener("abort", onAbort);
             await iterator.return?.();
           }
-
           return { notifications };
         }),
     );
