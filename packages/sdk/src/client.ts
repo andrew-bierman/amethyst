@@ -158,7 +158,11 @@ export class AmethystClient {
     const createSocket =
       options.createWebSocket ??
       (async (url: string, headers: Record<string, string>) => {
-        const response = await this.#fetch(url, { headers: { ...headers, upgrade: "websocket" } });
+        // fetch only accepts http:/https: URLs, so the upgrade request must
+        // use the http(s) form; the ws(s) URL is kept only for the
+        // `new WebSocket` fallback below.
+        const httpUrl = url.replace(/^wss:/, "https:").replace(/^ws:/, "http:");
+        const response = await this.#fetch(httpUrl, { headers: { ...headers, upgrade: "websocket" } });
         const upgraded = (response as Response & { webSocket?: AmethystWebSocketLike }).webSocket;
         if (upgraded) return upgraded;
         if (response.status !== 101) {

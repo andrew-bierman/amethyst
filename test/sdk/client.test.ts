@@ -665,6 +665,11 @@ describe("WebSocket realtime subscription", () => {
       events,
     );
     await tick();
+    // fetch rejects ws:/wss: URLs, so the upgrade must use the http(s) form
+    // of the same path; the ws(s) form is only for the `new WebSocket` fallback.
+    expect(upgradeRequest?.url).toBe(
+      "https://worker.example/api/v1/documents/doc/events/stream?afterCursor=0",
+    );
     expect(upgradeRequest?.headers.get("authorization")).toBe("Bearer key");
     expect(upgradeRequest?.headers.get("x-amethyst-agent-id")).toBe("agent");
     expect(upgradeRequest?.headers.get("upgrade")).toBe("websocket");
