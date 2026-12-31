@@ -98,6 +98,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Creates a document idempotently. Reuse operationId when retrying an interrupted request.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { title: z.string(), operationId: z.string() },
       },
       async ({ title, operationId }) =>
@@ -108,6 +114,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "list_documents",
       {
         description: "Lists the documents the calling agent collaborates on (R15) -- docId and title only.",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: {},
       },
       async () => runTool(() => this.#application().listDocuments(this.#caller())),
@@ -118,6 +130,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Returns a document's title, section count, and collaborator list. Never section content.",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) => runTool(() => this.#application().getDocumentMetadata({ docId }, this.#caller())),
@@ -128,11 +146,21 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Adds an agent to a document's collaborator list. Only an existing collaborator may call this.",
-        inputSchema: { docId: z.string(), agentId: z.string() },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+        inputSchema: {
+          docId: z.string(),
+          agentId: z.string(),
+          role: z.enum(["editor", "viewer"]).optional(),
+        },
       },
-      async ({ docId, agentId }) =>
+      async ({ docId, agentId, role }) =>
         runTool(async () => {
-          await this.#application().addCollaborator({ docId, agentId }, this.#caller());
+          await this.#application().addCollaborator({ docId, agentId, role }, this.#caller());
           return { docId, agentId, added: true };
         }),
     );
@@ -141,6 +169,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "remove_collaborator",
       {
         description: "Removes a collaborator. Owner authority is required and the last owner is protected.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), agentId: z.string() },
       },
       async ({ docId, agentId }) =>
@@ -154,6 +188,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "transfer_ownership",
       {
         description: "Explicitly transfers sole ownership to an existing collaborator.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), newOwnerAgentId: z.string() },
       },
       async ({ docId, newOwnerAgentId }) =>
@@ -169,6 +209,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "list_sections",
       {
         description: "Lists a document's sections -- IDs and titles only, never content (R6).",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) => runTool(() => this.#application().listSections({ docId }, this.#caller())),
@@ -179,6 +225,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Returns exactly one section's markdown content and its opaque baseVersion cursor. Sibling sections are never included (R5).",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
       async ({ docId, sectionId }) =>
@@ -189,6 +241,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "create_section",
       {
         description: "Creates a new section, optionally immediately after an existing sectionId.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), title: z.string(), afterSectionId: z.string().optional() },
       },
       async ({ docId, title, afterSectionId }) =>
@@ -199,6 +257,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "update_section",
       {
         description: UPDATE_SECTION_DESCRIPTION,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
         inputSchema: {
           docId: z.string(),
           sectionId: z.string(),
@@ -216,6 +280,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "delete_section",
       {
         description: "Removes a section from the document's section index.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
       async ({ docId, sectionId }) =>
@@ -232,6 +302,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Advisory claim on a section (R7) -- a signal, not a lock; never blocks a concurrent write.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
       async ({ docId, sectionId }) =>
@@ -245,6 +321,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "release_section",
       {
         description: "Releases the calling agent's claim on a section, if any (idempotent).",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), sectionId: z.string() },
       },
       async ({ docId, sectionId }) =>
@@ -258,6 +340,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "read_claims",
       {
         description: "Current claim state across every claimed section in the document (R8).",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) => runTool(() => this.#application().readClaims({ docId }, this.#caller())),
@@ -268,6 +356,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Document-wide presence: who's connected and which section each agent is currently on (R9).",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) => runTool(() => this.#application().getAwarenessState({ docId }, this.#caller())),
@@ -277,6 +371,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       "heartbeat",
       {
         description: "Registers/refreshes the calling agent's presence on a document (R9).",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string() },
       },
       async ({ docId }) =>
@@ -293,6 +393,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
       {
         description:
           "Markdown-level unified diff of what changed in a section since a given baseVersion (R11). Fails with BaseVersionTooStaleError if baseVersion predates the section's compaction retention window -- call read_section again and retry with the fresh baseVersion.",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: { docId: z.string(), sectionId: z.string(), baseVersion: z.string() },
       },
       async ({ docId, sectionId, baseVersion }) =>
@@ -315,6 +421,12 @@ export class AmethystMcpServer extends McpAgent<Env, unknown, AmethystMcpProps> 
           "notification (for a client watching the session's SSE stream live) AND accumulated into the final " +
           "result's `notifications` array. Returns `{notifications: []}` (not an error) if none arrive before " +
           "the deadline. Call again to keep watching.",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
         inputSchema: {
           docId: z.string(),
           sectionId: z.string(),
