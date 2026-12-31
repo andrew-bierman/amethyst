@@ -16,7 +16,65 @@ export type AmethystClientOptions = {
   humanSession?: { cookie: string };
   fetch?: typeof globalThis.fetch;
   timeoutMs?: number;
+  /** Bounded exponential-backoff retry for retryable errors. Defaults to 3 attempts. */
+  retry?: AmethystRetryOptions;
 };
+
+/** Retry policy for retryable errors (network failures, timeouts, `retryable: true` envelopes). */
+export type AmethystRetryOptions = {
+  /** Total attempts including the first. Must be a positive integer. Default 3. */
+  maxAttempts?: number;
+  /** Delay before the first retry; doubles each attempt. Default 100. */
+  baseDelayMs?: number;
+  /** Cap on any single delay. Default 2000. */
+  maxDelayMs?: number;
+  /** Full jitter: pick uniformly in [0, capped delay]. Default true. */
+  jitter?: boolean;
+};
+
+/** Minimal WebSocket surface the realtime client needs; injectable for tests. */
+export interface AmethystWebSocketLike {
+  readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "open" | "message" | "close" | "error", listener: (event: any) => void): void;
+  removeEventListener(type: "open" | "message" | "close" | "error", listener: (event: any) => void): void;
+}
+
+export type AmethystRealtimeOptions = {
+  /** Cursor to resume after; defaults to 0 (replay everything retained). */
+  afterCursor?: number;
+  signal?: AbortSignal;
+  /** Reconnect policy after a dropped connection. Defaults to 3 attempts. */
+  reconnect?: AmethystRetryOptions;
+  /** Called on a `gap` frame; return the cursor to resume from. Without it, a gap throws. */
+  onGap?: (gap: Schema<"DocumentEventGap">) => Promise<number> | number;
+  /** Called on a server `close` frame before reconnecting. */
+  onClose?: (frame: Schema<"RealtimeCloseFrame">) => void;
+  /** Factory for the underlying socket; defaults to the global WebSocket. */
+  createWebSocket?: (url: string) => AmethystWebSocketLike;
+};
+
+function resolveRetry(options: AmethystRetryOptions | undefined): Required<AmethystRetryOptions> {
+  const resolved: Required<AmethystRetryOptions> = {
+    maxAttempts: options?.maxAttempts ?? 3,
+    baseDelayMs: options?.baseDelayMs ?? 100,
+    maxDelayMs: options?.maxDelayMs ?? 2000,
+    jitter: options?.jitter ?? true,
+  };
+  if (!Number.isInteger(resolved.maxAttempts) || resolved.maxAttempts < 1) {
+    throw new TypeError("retry.maxAttempts must be a positive integer.");
+  }
+  if (!(resolved.baseDelayMs >= 0) || !(resolved.maxDelayMs >= 0) || resolved.maxDelayMs < resolved.baseDelayMs) {
+    throw new TypeError("retry delays must be non-negative and maxDelayMs must be >= baseDelayMs.");
+  }
+  return resolved;
+}
+
+function retryDelayMs(retry: Required<AmethystRetryOptions>, attempt: number): number {
+  const capped = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** attempt);
+  return retry.jitter ? Math.random() * capped : capped;
+}
 
 export class AmethystApiError extends Error {
   constructor(
@@ -36,6 +94,7 @@ export class AmethystClient {
   readonly #fetch: typeof globalThis.fetch;
   readonly #origin: string;
   constructor(private readonly options: AmethystClientOptions) {
+    resolveRetry(options.retry);
     this.#fetch = options.fetch ?? globalThis.fetch;
     const origin = new URL(options.origin);
     if (origin.pathname !== "/" || origin.search || origin.hash) {
@@ -78,6 +137,98 @@ export class AmethystClient {
       await delay(options.pollIntervalMs ?? 250, options.signal);
     }
   }
+  /**
+   * First-class WebSocket subscription: replays from `afterCursor`, ACKs
+   * each event cursor, reconnects with bounded exponential backoff, and
+   * recovers from `gap` frames via `onGap` (or throws AmethystRealtimeGapError).
+   */
+  async *subscribeDocumentRealtime(
+    docId: string,
+    options: AmethystRealtimeOptions = {},
+  ): AsyncGenerator<Schema<"DocumentEvent">, void, void> {
+    const reconnect = resolveRetry(options.reconnect);
+    const createSocket = options.createWebSocket ?? ((url: string) => new WebSocket(url) as unknown as AmethystWebSocketLike);
+    let cursor = options.afterCursor ?? 0;
+    let reconnects = 0;
+    let lastError: unknown;
+    while (!options.signal?.aborted) {
+      let gotEvent = false;
+      try {
+        for await (const frame of this.#realtimeConnection(docId, cursor, options, createSocket)) {
+          if (frame.type === "event") {
+            gotEvent = true;
+            cursor = frame.event.cursor;
+            yield frame.event;
+          } else if (frame.type === "gap") {
+            if (!options.onGap) throw new AmethystRealtimeGapError({ status: "gap", cursor: frame.cursor, action: "resync_document" });
+            cursor = await options.onGap({ status: "gap", cursor: frame.cursor, action: "resync_document" });
+            break;
+          } else {
+            options.onClose?.(frame);
+            break;
+          }
+        }
+        if (options.signal?.aborted) return;
+        if (gotEvent) reconnects = 0;
+      } catch (cause) {
+        if (options.signal?.aborted) return;
+        if (cause instanceof AmethystRealtimeGapError) throw cause;
+        lastError = cause;
+      }
+      if (options.signal?.aborted) return;
+      reconnects += 1;
+      if (reconnects > reconnect.maxAttempts) {
+        throw lastError ?? new AmethystApiError(0, "invalid_response", "Realtime connection closed.", true);
+      }
+      await delay(retryDelayMs(reconnect, reconnects - 1), options.signal);
+    }
+  }
+
+  async *#realtimeConnection(
+    docId: string,
+    afterCursor: number,
+    options: AmethystRealtimeOptions,
+    createSocket: (url: string) => AmethystWebSocketLike,
+  ): AsyncGenerator<RealtimeFrame, void, void> {
+    const url = `${this.#origin.replace(/^http/, "ws")}/api/v1/documents/${encodeURIComponent(docId)}/events/stream?afterCursor=${encodeURIComponent(String(afterCursor))}`;
+    const socket = createSocket(url);
+    const queue: RealtimeFrame[] = [];
+    let wake: (() => void) | undefined;
+    let done = false;
+    let failure: unknown;
+    const notify = () => { wake?.(); wake = undefined; };
+    const onMessage = (event: { data?: unknown }) => {
+      try {
+        const frame = parseRealtimeFrame(typeof event.data === "string" ? event.data : "");
+        if (frame) queue.push(frame);
+      } catch { /* malformed frames are ignored; the server closes bad acks */ }
+      notify();
+    };
+    const onClose = () => { done = true; notify(); };
+    const onError = () => { failure ??= new AmethystApiError(0, "invalid_response", "Realtime connection failed.", true); done = true; notify(); };
+    socket.addEventListener("message", onMessage);
+    socket.addEventListener("close", onClose);
+    socket.addEventListener("error", onError);
+    try {
+      while (!done && !options.signal?.aborted) {
+        const frame = queue.shift();
+        if (frame) {
+          if (frame.type === "event") socket.send(JSON.stringify({ type: "ack", cursor: frame.event.cursor }));
+          yield frame;
+          continue;
+        }
+        if (failure) throw failure;
+        await new Promise<void>((resolve) => { wake = resolve; });
+      }
+      if (failure) throw failure;
+    } finally {
+      socket.removeEventListener("message", onMessage);
+      socket.removeEventListener("close", onClose);
+      socket.removeEventListener("error", onError);
+      try { socket.close(); } catch { /* already closed */ }
+    }
+  }
+
   listSections(docId: string) { return this.#request<Schema<"SectionList">>("listSections", "GET", `/documents/${encodeURIComponent(docId)}/sections`); }
   createSection(docId: string, body: Schema<"CreateSectionRequest">) { return this.#request<Schema<"CreatedSection">>("createSection", "POST", `/documents/${encodeURIComponent(docId)}/sections`, body); }
   readSection(docId: string, sectionId: string) { return this.#request<Schema<"SectionSnapshot">>("readSection", "GET", this.#section(docId, sectionId)); }
@@ -104,11 +255,15 @@ export class AmethystClient {
     callback: (snapshot: Schema<"SectionSnapshot">) => Promise<T> | T,
   ): Promise<T> {
     await this.claimSection(docId, sectionId);
+    // A failed initial read means the callback never runs and no release is
+    // sent: the claim is left for the server to expire, matching the
+    // claim-failure path above.
+    const snapshot = await this.readSection(docId, sectionId);
     let result: T | undefined;
     let callbackError: unknown;
     let hasCallbackError = false;
     try {
-      result = await callback(await this.readSection(docId, sectionId));
+      result = await callback(snapshot);
     } catch (cause) {
       hasCallbackError = true;
       callbackError = cause;
@@ -175,6 +330,21 @@ export class AmethystClient {
   }
 
   async #request<T>(operation: SuccessOperation, method: HttpMethod, path: string, body?: unknown): Promise<T> {
+    const retry = resolveRetry(this.options.retry);
+    let lastError: unknown;
+    for (let attempt = 0; attempt < retry.maxAttempts; attempt++) {
+      try {
+        return await this.#requestOnce<T>(operation, method, path, body);
+      } catch (cause) {
+        lastError = cause;
+        if (!(cause instanceof AmethystApiError) || !cause.retryable || attempt + 1 >= retry.maxAttempts) throw cause;
+        await delay(retryDelayMs(retry, attempt));
+      }
+    }
+    throw lastError;
+  }
+
+  async #requestOnce<T>(operation: SuccessOperation, method: HttpMethod, path: string, body?: unknown): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs ?? 30_000);
     let response: Response;
@@ -299,6 +469,26 @@ export class AmethystRealtimeGapError extends Error {
     super("The document event cursor is outside retained history; resync the document.");
     this.name = "AmethystRealtimeGapError";
   }
+}
+
+type RealtimeFrame =
+  | { type: "event"; event: Schema<"DocumentEvent"> }
+  | { type: "gap"; cursor: number; action: "resync_document" }
+  | { type: "close"; reason: string; action: string };
+
+function parseRealtimeFrame(raw: string): RealtimeFrame | undefined {
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (parsed.type === "event" && typeof parsed.event === "object" && parsed.event !== null &&
+      Number.isSafeInteger((parsed.event as { cursor?: unknown }).cursor)) {
+    return { type: "event", event: parsed.event as Schema<"DocumentEvent"> };
+  }
+  if (parsed.type === "gap" && Number.isSafeInteger(parsed.cursor) && parsed.action === "resync_document") {
+    return { type: "gap", cursor: parsed.cursor as number, action: "resync_document" };
+  }
+  if (parsed.type === "close" && typeof parsed.reason === "string" && typeof parsed.action === "string") {
+    return { type: "close", reason: parsed.reason, action: parsed.action };
+  }
+  return undefined;
 }
 
 function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {

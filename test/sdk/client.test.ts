@@ -1,7 +1,12 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { AmethystApiError, AmethystClient, exchangeBrowserInvite } from "../../packages/sdk/src/index.ts";
+import {
+  AmethystApiError,
+  AmethystClient,
+  AmethystRealtimeGapError,
+  exchangeBrowserInvite,
+} from "../../packages/sdk/src/index.ts";
 import worker from "../../src/index.ts";
 
 let sequence = 0;
@@ -263,6 +268,7 @@ describe("section claim and reconcile helpers", () => {
     version: number;
     failClaim?: boolean;
     failRelease?: boolean;
+    failRead?: boolean;
     conflictOnce?: boolean;
     alwaysConflict?: boolean;
   };
@@ -292,6 +298,12 @@ describe("section claim and reconcile helpers", () => {
         return Response.json({ data: null });
       }
       if (request.method === "GET" && /\/sections\/[^/]+$/.test(path)) {
+        if (state.failRead) {
+          return Response.json(
+            { error: { code: "internal", message: "Read failed.", retryable: false } },
+            { status: 500 },
+          );
+        }
         return Response.json({ data: { markdown: state.markdown, baseVersion: `v${state.version}` } });
       }
       if (request.method === "PUT" && /\/sections\/[^/]+$/.test(path)) {
@@ -369,6 +381,21 @@ describe("section claim and reconcile helpers", () => {
     expect(calls).toEqual(["PUT /documents/doc/sections/section/claim"]);
   });
 
+  it("does not run the callback or release when the initial read fails", async () => {
+    const { sdk, calls } = makeClient({ markdown: "Original.", version: 1, failRead: true });
+    let ran = false;
+    await expect(
+      sdk.withSectionClaim("doc", "section", () => {
+        ran = true;
+      }),
+    ).rejects.toMatchObject({ status: 500 });
+    expect(ran).toBe(false);
+    expect(calls).toEqual([
+      "PUT /documents/doc/sections/section/claim",
+      "GET /documents/doc/sections/section",
+    ]);
+  });
+
   it("surfaces a release failure only when the callback succeeded", async () => {
     const { sdk } = makeClient({ markdown: "Original.", version: 1, failRelease: true });
     await expect(sdk.withSectionClaim("doc", "section", () => "ok")).rejects.toMatchObject({ status: 500 });
@@ -401,5 +428,225 @@ describe("section claim and reconcile helpers", () => {
     await expect(
       sdk.updateSectionWithReconcile("doc", "section", "x", { maxAttempts: 0 }),
     ).rejects.toBeInstanceOf(RangeError);
+  });
+});
+
+describe("bounded exponential-backoff retry", () => {
+  function retryClient(responses: Response[], retry?: object) {
+    let calls = 0;
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      agentId: "agent",
+      apiKey: "key",
+      retry: { maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 4, jitter: false, ...retry },
+      fetch: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+    return { sdk, calls: () => calls };
+  }
+  const unavailable = () =>
+    Response.json(
+      { error: { code: "service_unavailable", message: "busy", retryable: true } },
+      { status: 503 },
+    );
+  const ok = () => Response.json({ data: [] });
+
+  it("retries retryable errors until success", async () => {
+    const { sdk, calls } = retryClient([unavailable(), unavailable(), ok()]);
+    await expect(sdk.listDocuments()).resolves.toEqual([]);
+    expect(calls()).toBe(3);
+  });
+
+  it("does not retry non-retryable errors", async () => {
+    const { sdk, calls } = retryClient([
+      Response.json(
+        { error: { code: "resource_not_found", message: "gone", retryable: false } },
+        { status: 404 },
+      ),
+    ]);
+    await expect(sdk.listDocuments()).rejects.toMatchObject({ status: 404, retryable: false });
+    expect(calls()).toBe(1);
+  });
+
+  it("stops after maxAttempts and surfaces the last error", async () => {
+    const { sdk, calls } = retryClient([unavailable(), unavailable(), unavailable()], { maxAttempts: 2 });
+    await expect(sdk.listDocuments()).rejects.toMatchObject({ status: 503, retryable: true });
+    expect(calls()).toBe(2);
+  });
+
+  it("rejects an invalid maxAttempts", () => {
+    expect(
+      () =>
+        new AmethystClient({
+          origin: "https://worker.example",
+          agentId: "agent",
+          apiKey: "key",
+          retry: { maxAttempts: 0 },
+        }),
+    ).toThrow("maxAttempts");
+  });
+});
+
+class FakeSocket {
+  readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+  readonly sent: string[] = [];
+  readyState = 1;
+  constructor(readonly url: string) {}
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    const set = this.listeners.get(type) ?? new Set();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+  removeEventListener(type: string, listener: (event: unknown) => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close() {
+    this.readyState = 3;
+    this.emit("close", {});
+  }
+  emit(type: string, event: unknown) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+  message(data: unknown) {
+    this.emit("message", { data: typeof data === "string" ? data : JSON.stringify(data) });
+  }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+const eventFrame = (cursor: number) => ({
+  type: "event",
+  event: { cursor, type: "content", occurredAt: 1, actorId: "a", operation: "update" },
+});
+
+describe("WebSocket realtime subscription", () => {
+  function realtimeClient() {
+    const sockets: FakeSocket[] = [];
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      agentId: "agent",
+      apiKey: "key",
+      fetch: async () => Response.json({ data: [] }),
+    });
+    const createWebSocket = (url: string) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    };
+    return { sdk, sockets, createWebSocket };
+  }
+
+  async function collect(gen: AsyncGenerator<unknown, void, void>, events: unknown[]) {
+    for await (const event of gen) events.push(event);
+  }
+
+  it("yields events and ACKs each cursor", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const events: unknown[] = [];
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", {
+        afterCursor: 2,
+        createWebSocket,
+        reconnect: { maxAttempts: 1, baseDelayMs: 1, jitter: false },
+      }),
+      events,
+    );
+    await tick();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toContain("afterCursor=2");
+    sockets[0].message(eventFrame(3));
+    await tick();
+    expect(events).toEqual([
+      { cursor: 3, type: "content", occurredAt: 1, actorId: "a", operation: "update" },
+    ]);
+    expect(sockets[0].sent).toEqual([JSON.stringify({ type: "ack", cursor: 3 })]);
+    sockets[0].close();
+    await tick();
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("afterCursor=3");
+    sockets[1].close();
+    await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
+  });
+
+  it("reconnects from the last cursor after a drop", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const events: unknown[] = [];
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", {
+        createWebSocket,
+        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
+      }),
+      events,
+    );
+    await tick();
+    sockets[0].message(eventFrame(1));
+    await tick();
+    expect(events).toHaveLength(1);
+    sockets[0].close();
+    await tick();
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("afterCursor=1");
+    sockets[1].close();
+    await tick();
+    expect(sockets).toHaveLength(3);
+    sockets[2].close();
+    await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
+  });
+
+  it("recovers from a gap via onGap and resumes from the returned cursor", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const events: unknown[] = [];
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", {
+        createWebSocket,
+        onGap: (gap) => {
+          expect(gap).toMatchObject({ status: "gap", cursor: 9, action: "resync_document" });
+          return 9;
+        },
+        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
+      }),
+      events,
+    );
+    await tick();
+    sockets[0].message({ type: "gap", cursor: 9, action: "resync_document" });
+    await tick();
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toContain("afterCursor=9");
+    sockets[1].close();
+    await tick();
+    expect(sockets).toHaveLength(3);
+    sockets[2].close();
+    await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
+  });
+
+  it("throws a gap error without onGap", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const events: unknown[] = [];
+    const done = collect(sdk.subscribeDocumentRealtime("doc", { createWebSocket }), events);
+    await tick();
+    sockets[0].message({ type: "gap", cursor: 4, action: "resync_document" });
+    await expect(done).rejects.toBeInstanceOf(AmethystRealtimeGapError);
+  });
+
+  it("reports close frames and reconnects", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const closed: unknown[] = [];
+    const events: unknown[] = [];
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", {
+        createWebSocket,
+        onClose: (frame) => closed.push(frame),
+        reconnect: { maxAttempts: 1, baseDelayMs: 1, jitter: false },
+      }),
+      events,
+    );
+    await tick();
+    sockets[0].message({ type: "close", reason: "slow_consumer", action: "resync_document" });
+    await tick();
+    expect(closed).toEqual([{ type: "close", reason: "slow_consumer", action: "resync_document" }]);
+    expect(sockets).toHaveLength(2);
+    sockets[1].close();
+    await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
   });
 });
