@@ -15,7 +15,7 @@
  */
 
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getDiffSince, subscribe } from "../../src/mcp/tools/change-awareness.ts";
 import { createDocument } from "../../src/mcp/tools/documents.ts";
 import { createSection } from "../../src/mcp/tools/sections.ts";
@@ -42,6 +42,19 @@ describe("change-awareness tool wiring (U7: assertKnownDocument gate)", () => {
   it("assertKnownDocument rejects an unregistered docId with a clear DocumentNotFoundError, before subscribe/getDiffSince would run", async () => {
     const err = await expectRejection(assertKnownDocument(env, "does-not-exist"));
     expect(err).toBeInstanceOf(DocumentNotFoundError);
+  });
+
+  it("assertKnownDocument rejects a blank docId with a clear DocumentNotFoundError, without a registry call", async () => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      for (const docId of ["", "   "]) {
+        const err = await expectRejection(assertKnownDocument(env, docId));
+        expect(err).toBeInstanceOf(DocumentNotFoundError);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   /** Opens then immediately closes a subscription, returning the initial section baseVersion, to exercise both `subscribe` and its cleanup without needing a live update. */

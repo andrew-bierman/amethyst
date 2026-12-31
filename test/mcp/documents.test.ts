@@ -79,6 +79,19 @@ describe("documents.ts MCP tool handlers (U7)", () => {
     expect(err).toBeInstanceOf(DocumentNotFoundError);
   });
 
+  it("get_document_metadata rejects a blank docId with DocumentNotFoundError, without a registry call", async () => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      for (const docId of ["", "   "]) {
+        const err = await expectRejection(getDocumentMetadata(env, docId, freshAgentId("agent-a")));
+        expect(err).toBeInstanceOf(DocumentNotFoundError);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("get_document_metadata rejects an agent who is not a collaborator on a real document", async () => {
     const doc = await createDocument(env, "Private", freshAgentId("agent-a"));
     const err = await expectRejection(getDocumentMetadata(env, doc.docId, "intruder"));

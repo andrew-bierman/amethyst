@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { LEGACY_TENANT_ID, tenantPrincipalId } from "../../src/auth/tenant.ts";
 import worker, { validateConfiguration } from "../../src/index.ts";
-import { AGENT_TENANT_HEADER, authenticateRequest } from "../../src/mcp/auth.ts";
+import { AGENT_ID_HEADER, AGENT_TENANT_HEADER, authenticateRequest } from "../../src/mcp/auth.ts";
 import type { Env } from "../../src/types.ts";
 
 let counter = 0;
@@ -132,6 +132,111 @@ describe("authenticateRequest (U7 auth layer, KTD9)", () => {
     });
     expect(await authenticate(tenantB, keyA)).toMatchObject({ ok: false });
     expect(await authenticate(tenantA, keyB)).toMatchObject({ ok: false });
+  });
+
+  it.each([
+    ["scheme only", "Bearer"],
+    ["scheme with trailing space", "Bearer "],
+    ["wrong scheme", "Basic some-key"],
+    ["extra word after the key", "Bearer some-key extra"],
+    ["tab-separated second word", "Bearer some-key\textra"],
+  ])("rejects a malformed Authorization header (%s) without calling the registry", async (_label, header) => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      const outcome = await authenticateRequest(
+        new Request("https://worker.example/mcp", {
+          headers: { "x-amethyst-agent-id": freshAgentId(), authorization: header },
+        }),
+        env,
+      );
+      expect(outcome).toMatchObject({ ok: false });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rejects a whitespace-only agent id without calling the registry", async () => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      const outcome = await authenticateRequest(
+        new Request("https://worker.example/mcp", {
+          headers: { "x-amethyst-agent-id": "   ", authorization: "Bearer some-key" },
+        }),
+        env,
+      );
+      expect(outcome).toMatchObject({ ok: false });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("rejects an oversized agent id with a tenant header instead of throwing from principal derivation", async () => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      const outcome = await authenticateRequest(
+        new Request("https://worker.example/mcp", {
+          headers: {
+            "x-amethyst-agent-id": "a".repeat(513),
+            [AGENT_TENANT_HEADER]: "tenant-a",
+            authorization: "Bearer some-key",
+          },
+        }),
+        env,
+      );
+      expect(outcome).toMatchObject({ ok: false });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["whitespace-only", "   "],
+    ["with spaces", "tenant a"],
+    ["with slash", "tenant/a"],
+    ["oversized", "t".repeat(129)],
+  ])("rejects a malformed tenant header (%s) without calling the registry", async (_label, tenantId) => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      const outcome = await authenticateRequest(
+        new Request("https://worker.example/mcp", {
+          headers: {
+            "x-amethyst-agent-id": freshAgentId(),
+            [AGENT_TENANT_HEADER]: tenantId,
+            authorization: "Bearer some-key",
+          },
+        }),
+        env,
+      );
+      expect(outcome).toMatchObject({ ok: false });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("distinguishes a missing agent id from a malformed tenant id in the rejection message", async () => {
+    const missingAgent = await authenticateRequest(
+      new Request("https://worker.example/mcp", { headers: { authorization: "Bearer some-key" } }),
+      env,
+    );
+    expect(missingAgent).toMatchObject({ ok: false });
+    if (!missingAgent.ok) expect(missingAgent.message).toContain(AGENT_ID_HEADER);
+
+    const badTenant = await authenticateRequest(
+      new Request("https://worker.example/mcp", {
+        headers: {
+          "x-amethyst-agent-id": freshAgentId(),
+          [AGENT_TENANT_HEADER]: "tenant/a",
+          authorization: "Bearer some-key",
+        },
+      }),
+      env,
+    );
+    expect(badTenant).toMatchObject({ ok: false });
+    if (!badTenant.ok) expect(badTenant.message).toContain(AGENT_TENANT_HEADER);
   });
 });
 

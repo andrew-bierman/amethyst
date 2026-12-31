@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   claimSection,
   getAwarenessState,
@@ -80,6 +80,19 @@ describe("coordination.ts MCP tool handlers (U7)", () => {
 
     const awarenessErr = await expectRejection(getAwarenessState(env, doc.docId, "intruder"));
     expect(awarenessErr.name).toBe("NotCollaboratorError");
+  });
+
+  it("coordination tools reject a blank docId with a clear DocumentNotFoundError, without a registry call", async () => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      for (const docId of ["", "   "]) {
+        const err = await expectRejection(readClaims(env, docId, "agent-a"));
+        expect(err.name).toBe("DocumentNotFoundError");
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("coordination tools reject an unknown docId with a clear DocumentNotFoundError, not a crash", async () => {

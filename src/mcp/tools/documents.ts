@@ -1,11 +1,12 @@
 /**
- * Document-level MCP tool handlers (U7): `create_document`, `list_documents`,
+ * Document-level MCP tool handlers: `create_document`, `list_documents`,
  * `get_document_metadata`, and `add_collaborator`.
  *
- * Mirrors `change-awareness.ts`'s calling convention (U6): plain, directly
- * callable, well-typed async functions, `env` first and `callerAgentId`
- * last -- not yet bound to a real MCP server (`src/mcp/server.ts` registers
- * these as tools).
+ * Plain, directly callable, well-typed async functions, `env` first and
+ * `callerAgentId` last. The live MCP server (`src/mcp/server.ts`) now
+ * reaches the same operations through the transport-neutral
+ * `AmethystApplication` layer; these handlers remain the direct-call
+ * surface exercised by the tool tests.
  *
  * `add_collaborator` is not in U7's originally-listed `documents.ts` tool
  * set, but is added here as the necessary counterpart to `create_document`

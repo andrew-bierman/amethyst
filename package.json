@@ -23,12 +23,13 @@
     "staging:smoke": "bun run scripts/remote-smoke.mjs",
     "staging:record:check": "bun run scripts/check-staging-release-record.mjs",
     "beta:proof:check": "bun run scripts/check-beta-proof.mjs",
+    "mcp:registry:check": "bun run scripts/check-mcp-registry.mjs",
     "beta:rehearsal": "vitest run test/beta/technology-rehearsal.test.ts",
     "web:dev": "bun run --cwd apps/web dev",
     "web:build": "bun run sdk:build && bun run --cwd apps/web build",
     "web:typecheck": "bun run --cwd apps/web typecheck",
     "web:test": "bun run --cwd apps/web test",
-    "check": "bun run typecheck && bun run lint && bun run beta:proof:check && bun run openapi:check && bun run sdk:check && bun run sdk:build && bun run sdk:consumer-smoke && bun run --cwd apps/web build && bun run --cwd apps/web test && bun run test:coverage",
+    "check": "bun run typecheck && bun run lint && bun run beta:proof:check && bun run mcp:registry:check && bun run openapi:check && bun run sdk:check && bun run sdk:build && bun run sdk:consumer-smoke && bun run --cwd apps/web build && bun run --cwd apps/web test && bun run test:coverage",
     "deploy": "wrangler deploy"
   },
   "dependencies": {
