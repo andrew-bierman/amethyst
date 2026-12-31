@@ -160,6 +160,19 @@ describe("sections.ts MCP tool handlers (U7)", () => {
     }
   });
 
+  it("calling a tool with a blank docId returns a clear DocumentNotFoundError, without a registry call", async () => {
+    const spy = vi.spyOn(env.REGISTRY_DO, "getByName");
+    try {
+      for (const docId of ["", "   "]) {
+        const err = await expectRejection(readSection(env, docId, "irrelevant", "agent-a"));
+        expect(err).toBeInstanceOf(DocumentNotFoundError);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("calling a tool with an unknown sectionId (on a known doc) returns a clear SectionNotFoundError, not a crash", async () => {
     const doc = await createDocument(env, "Doc", "agent-a");
     const err = await expectRejection(readSection(env, doc.docId, "does-not-exist", "agent-a"));
