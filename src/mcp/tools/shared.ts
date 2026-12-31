@@ -29,6 +29,9 @@ export class DocumentNotFoundError extends Error {
  * checked against the registry BEFORE any coordinator or SectionDO call.
  */
 export async function assertKnownDocument(env: Env, docId: string): Promise<void> {
+  // A blank docId can never be registered; reject it without a registry
+  // round-trip so malformed callers get the same clear not-found error.
+  if (!docId?.trim()) throw new DocumentNotFoundError(docId);
   const registry = env.REGISTRY_DO.getByName(REGISTRY_NAME);
   const known = await registry.hasDocument(docId);
   if (!known) throw new DocumentNotFoundError(docId);
