@@ -45,14 +45,22 @@ export type AmethystRealtimeOptions = {
   /** Cursor to resume after; defaults to 0 (replay everything retained). */
   afterCursor?: number;
   signal?: AbortSignal;
-  /** Reconnect policy after a dropped connection. Defaults to 3 attempts. */
+  /** Reconnect policy after a dropped connection. Defaults to 3 total connections. */
   reconnect?: AmethystRetryOptions;
   /** Called on a `gap` frame; return the cursor to resume from. Without it, a gap throws. */
   onGap?: (gap: Schema<"DocumentEventGap">) => Promise<number> | number;
   /** Called on a server `close` frame before reconnecting. */
   onClose?: (frame: Schema<"RealtimeCloseFrame">) => void;
-  /** Factory for the underlying socket; defaults to the global WebSocket. */
-  createWebSocket?: (url: string) => AmethystWebSocketLike;
+  /**
+   * Factory for the underlying socket; defaults to a fetch-based WebSocket
+   * upgrade carrying the client's auth headers (a bare `WebSocket` cannot
+   * set headers, so API-key auth would otherwise get a 401, never upgrade).
+   * Receives the auth headers to use for the upgrade.
+   */
+  createWebSocket?: (
+    url: string,
+    headers: Record<string, string>,
+  ) => AmethystWebSocketLike | Promise<AmethystWebSocketLike>;
 };
 
 function resolveRetry(options: AmethystRetryOptions | undefined): Required<AmethystRetryOptions> {
@@ -147,7 +155,28 @@ export class AmethystClient {
     options: AmethystRealtimeOptions = {},
   ): AsyncGenerator<Schema<"DocumentEvent">, void, void> {
     const reconnect = resolveRetry(options.reconnect);
-    const createSocket = options.createWebSocket ?? ((url: string) => new WebSocket(url) as unknown as AmethystWebSocketLike);
+    const createSocket =
+      options.createWebSocket ??
+      (async (url: string, headers: Record<string, string>) => {
+        const response = await this.#fetch(url, { headers: { ...headers, upgrade: "websocket" } });
+        const upgraded = (response as Response & { webSocket?: AmethystWebSocketLike }).webSocket;
+        if (upgraded) return upgraded;
+        if (response.status !== 101) {
+          let payload: unknown;
+          try {
+            payload = await response.json();
+          } catch {
+            payload = undefined;
+          }
+          if (isErrorEnvelope(payload)) {
+            throw new AmethystApiError(response.status, payload.error.code, payload.error.message, payload.error.retryable);
+          }
+          throw new AmethystApiError(response.status, "invalid_response", "The realtime upgrade failed.", response.status >= 500);
+        }
+        // Runtimes without Response.webSocket (browsers): cookies are sent
+        // automatically on the upgrade, so a bare socket works there.
+        return new WebSocket(url) as unknown as AmethystWebSocketLike;
+      });
     let cursor = options.afterCursor ?? 0;
     let reconnects = 0;
     let lastError: unknown;
@@ -173,11 +202,17 @@ export class AmethystClient {
       } catch (cause) {
         if (options.signal?.aborted) return;
         if (cause instanceof AmethystRealtimeGapError) throw cause;
+        // Progress resets the budget on the error path too, not only on a
+        // clean close, so a connection that delivers an event then errors
+        // counts the same as one that closes cleanly.
+        if (gotEvent) reconnects = 0;
         lastError = cause;
       }
       if (options.signal?.aborted) return;
       reconnects += 1;
-      if (reconnects > reconnect.maxAttempts) {
+      // maxAttempts is the total number of connections, including the first
+      // (matching the HTTP retry policy), not the number of reconnects.
+      if (reconnects >= reconnect.maxAttempts) {
         throw lastError ?? new AmethystApiError(0, "invalid_response", "Realtime connection closed.", true);
       }
       await delay(retryDelayMs(reconnect, reconnects - 1), options.signal);
@@ -188,10 +223,13 @@ export class AmethystClient {
     docId: string,
     afterCursor: number,
     options: AmethystRealtimeOptions,
-    createSocket: (url: string) => AmethystWebSocketLike,
+    createSocket: (
+      url: string,
+      headers: Record<string, string>,
+    ) => AmethystWebSocketLike | Promise<AmethystWebSocketLike>,
   ): AsyncGenerator<RealtimeFrame, void, void> {
     const url = `${this.#origin.replace(/^http/, "ws")}/api/v1/documents/${encodeURIComponent(docId)}/events/stream?afterCursor=${encodeURIComponent(String(afterCursor))}`;
-    const socket = createSocket(url);
+    const socket = await createSocket(url, this.#authHeaders("GET"));
     const queue: RealtimeFrame[] = [];
     let wake: (() => void) | undefined;
     let done = false;
@@ -218,7 +256,20 @@ export class AmethystClient {
           continue;
         }
         if (failure) throw failure;
-        await new Promise<void>((resolve) => { wake = resolve; });
+        // Abort-aware wait: a bare promise resolved only by notify() would
+        // hang forever when the signal fires while no frame arrives.
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) {
+            resolve();
+            return;
+          }
+          const onAbort = () => resolve();
+          options.signal?.addEventListener("abort", onAbort, { once: true });
+          wake = () => {
+            options.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          };
+        });
       }
       if (failure) throw failure;
     } finally {
@@ -247,7 +298,8 @@ export class AmethystClient {
    * releases the claim afterwards — even when the callback throws. The
    * callback's error takes precedence over a release failure; a release
    * failure surfaces only when the callback succeeded. If the claim or the
-   * initial read fails, the callback does not run and no release is sent.
+   * initial read fails, the callback does not run; a failed read releases
+   * the claim (best-effort) before the read error is rethrown.
    */
   async withSectionClaim<T>(
     docId: string,
@@ -255,10 +307,19 @@ export class AmethystClient {
     callback: (snapshot: Schema<"SectionSnapshot">) => Promise<T> | T,
   ): Promise<T> {
     await this.claimSection(docId, sectionId);
-    // A failed initial read means the callback never runs and no release is
-    // sent: the claim is left for the server to expire, matching the
-    // claim-failure path above.
-    const snapshot = await this.readSection(docId, sectionId);
+    let snapshot: Schema<"SectionSnapshot">;
+    try {
+      snapshot = await this.readSection(docId, sectionId);
+    } catch (cause) {
+      // The callback never runs, so release the claim rather than leaking it
+      // until server expiry; a release failure must not mask the read error.
+      try {
+        await this.releaseSection(docId, sectionId);
+      } catch {
+        /* read error takes precedence */
+      }
+      throw cause;
+    }
     let result: T | undefined;
     let callbackError: unknown;
     let hasCallbackError = false;
@@ -329,15 +390,42 @@ export class AmethystClient {
     return `/documents/${encodeURIComponent(docId)}/sections/${encodeURIComponent(sectionId)}`;
   }
 
+  /** Auth headers for a request, shared by REST calls and the WebSocket upgrade. */
+  #authHeaders(method: HttpMethod): Record<string, string> {
+    if (this.options.humanSession) {
+      return {
+        cookie: this.options.humanSession.cookie,
+        ...(["GET", "HEAD"].includes(method) ? {} : { origin: this.#origin }),
+      };
+    }
+    if (this.options.browserSession) {
+      return {
+        cookie: this.options.browserSession.cookie,
+        ...(["GET", "HEAD"].includes(method)
+          ? {}
+          : { origin: this.#origin, "x-amethyst-csrf": this.options.browserSession.csrfToken }),
+      };
+    }
+    return {
+      authorization: `Bearer ${this.options.apiKey}`,
+      "x-amethyst-agent-id": this.options.agentId!,
+      ...(this.options.tenantId ? { "x-amethyst-tenant-id": this.options.tenantId } : {}),
+    };
+  }
+
   async #request<T>(operation: SuccessOperation, method: HttpMethod, path: string, body?: unknown): Promise<T> {
     const retry = resolveRetry(this.options.retry);
+    // Only idempotent methods are retried: a network failure or timeout on a
+    // POST may arrive after the server applied the mutation, and retrying
+    // would duplicate it. GET/PUT/DELETE are safe to repeat.
+    const idempotent = method === "GET" || method === "PUT" || method === "DELETE";
     let lastError: unknown;
     for (let attempt = 0; attempt < retry.maxAttempts; attempt++) {
       try {
         return await this.#requestOnce<T>(operation, method, path, body);
       } catch (cause) {
         lastError = cause;
-        if (!(cause instanceof AmethystApiError) || !cause.retryable || attempt + 1 >= retry.maxAttempts) throw cause;
+        if (!idempotent || !(cause instanceof AmethystApiError) || !cause.retryable || attempt + 1 >= retry.maxAttempts) throw cause;
         await delay(retryDelayMs(retry, attempt));
       }
     }
@@ -353,23 +441,7 @@ export class AmethystClient {
         method,
         signal: controller.signal,
         headers: {
-          ...(this.options.humanSession
-            ? {
-                cookie: this.options.humanSession.cookie,
-                ...(["GET", "HEAD"].includes(method) ? {} : { origin: this.#origin }),
-              }
-            : this.options.browserSession
-            ? {
-                cookie: this.options.browserSession.cookie,
-                ...(["GET", "HEAD"].includes(method)
-                  ? {}
-                  : { origin: this.#origin, "x-amethyst-csrf": this.options.browserSession.csrfToken }),
-              }
-            : {
-                authorization: `Bearer ${this.options.apiKey}`,
-                "x-amethyst-agent-id": this.options.agentId!,
-                ...(this.options.tenantId ? { "x-amethyst-tenant-id": this.options.tenantId } : {}),
-              }),
+          ...this.#authHeaders(method),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
           "x-amethyst-client": "sdk",
         },

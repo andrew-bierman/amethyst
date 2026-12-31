@@ -381,7 +381,7 @@ describe("section claim and reconcile helpers", () => {
     expect(calls).toEqual(["PUT /documents/doc/sections/section/claim"]);
   });
 
-  it("does not run the callback or release when the initial read fails", async () => {
+  it("does not run the callback but releases the claim when the initial read fails", async () => {
     const { sdk, calls } = makeClient({ markdown: "Original.", version: 1, failRead: true });
     let ran = false;
     await expect(
@@ -393,6 +393,7 @@ describe("section claim and reconcile helpers", () => {
     expect(calls).toEqual([
       "PUT /documents/doc/sections/section/claim",
       "GET /documents/doc/sections/section",
+      "DELETE /documents/doc/sections/section/claim",
     ]);
   });
 
@@ -439,7 +440,7 @@ describe("bounded exponential-backoff retry", () => {
       agentId: "agent",
       apiKey: "key",
       retry: { maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 4, jitter: false, ...retry },
-      fetch: async () => responses[Math.min(calls++, responses.length - 1)],
+      fetch: async () => responses[Math.min(calls++, responses.length - 1)]!,
     });
     return { sdk, calls: () => calls };
   }
@@ -470,6 +471,21 @@ describe("bounded exponential-backoff retry", () => {
   it("stops after maxAttempts and surfaces the last error", async () => {
     const { sdk, calls } = retryClient([unavailable(), unavailable(), unavailable()], { maxAttempts: 2 });
     await expect(sdk.listDocuments()).rejects.toMatchObject({ status: 503, retryable: true });
+    expect(calls()).toBe(2);
+  });
+
+  it("does not retry POST mutations whose outcome is ambiguous after a failure", async () => {
+    const { sdk, calls } = retryClient([unavailable(), ok()]);
+    await expect(sdk.createDocument({ title: "Once", operationId: "once" })).rejects.toMatchObject({
+      status: 503,
+      retryable: true,
+    });
+    expect(calls()).toBe(1);
+  });
+
+  it("retries idempotent PUT mutations", async () => {
+    const { sdk, calls } = retryClient([unavailable(), Response.json({ data: null })]);
+    await expect(sdk.claimSection("doc", "section")).resolves.toBeNull();
     expect(calls()).toBe(2);
   });
 
@@ -548,24 +564,24 @@ describe("WebSocket realtime subscription", () => {
       sdk.subscribeDocumentRealtime("doc", {
         afterCursor: 2,
         createWebSocket,
-        reconnect: { maxAttempts: 1, baseDelayMs: 1, jitter: false },
+        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
       }),
       events,
     );
     await tick();
     expect(sockets).toHaveLength(1);
-    expect(sockets[0].url).toContain("afterCursor=2");
-    sockets[0].message(eventFrame(3));
+    expect(sockets[0]!.url).toContain("afterCursor=2");
+    sockets[0]!.message(eventFrame(3));
     await tick();
     expect(events).toEqual([
       { cursor: 3, type: "content", occurredAt: 1, actorId: "a", operation: "update" },
     ]);
-    expect(sockets[0].sent).toEqual([JSON.stringify({ type: "ack", cursor: 3 })]);
-    sockets[0].close();
+    expect(sockets[0]!.sent).toEqual([JSON.stringify({ type: "ack", cursor: 3 })]);
+    sockets[0]!.close();
     await tick();
     expect(sockets).toHaveLength(2);
-    expect(sockets[1].url).toContain("afterCursor=3");
-    sockets[1].close();
+    expect(sockets[1]!.url).toContain("afterCursor=3");
+    sockets[1]!.close();
     await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
   });
 
@@ -575,22 +591,22 @@ describe("WebSocket realtime subscription", () => {
     const done = collect(
       sdk.subscribeDocumentRealtime("doc", {
         createWebSocket,
-        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
+        reconnect: { maxAttempts: 3, baseDelayMs: 1, jitter: false },
       }),
       events,
     );
     await tick();
-    sockets[0].message(eventFrame(1));
+    sockets[0]!.message(eventFrame(1));
     await tick();
     expect(events).toHaveLength(1);
-    sockets[0].close();
+    sockets[0]!.close();
     await tick();
     expect(sockets).toHaveLength(2);
-    expect(sockets[1].url).toContain("afterCursor=1");
-    sockets[1].close();
+    expect(sockets[1]!.url).toContain("afterCursor=1");
+    sockets[1]!.close();
     await tick();
     expect(sockets).toHaveLength(3);
-    sockets[2].close();
+    sockets[2]!.close();
     await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
   });
 
@@ -604,19 +620,19 @@ describe("WebSocket realtime subscription", () => {
           expect(gap).toMatchObject({ status: "gap", cursor: 9, action: "resync_document" });
           return 9;
         },
-        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
+        reconnect: { maxAttempts: 3, baseDelayMs: 1, jitter: false },
       }),
       events,
     );
     await tick();
-    sockets[0].message({ type: "gap", cursor: 9, action: "resync_document" });
+    sockets[0]!.message({ type: "gap", cursor: 9, action: "resync_document" });
     await tick();
     expect(sockets).toHaveLength(2);
-    expect(sockets[1].url).toContain("afterCursor=9");
-    sockets[1].close();
+    expect(sockets[1]!.url).toContain("afterCursor=9");
+    sockets[1]!.close();
     await tick();
     expect(sockets).toHaveLength(3);
-    sockets[2].close();
+    sockets[2]!.close();
     await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
   });
 
@@ -625,8 +641,105 @@ describe("WebSocket realtime subscription", () => {
     const events: unknown[] = [];
     const done = collect(sdk.subscribeDocumentRealtime("doc", { createWebSocket }), events);
     await tick();
-    sockets[0].message({ type: "gap", cursor: 4, action: "resync_document" });
+    sockets[0]!.message({ type: "gap", cursor: 4, action: "resync_document" });
     await expect(done).rejects.toBeInstanceOf(AmethystRealtimeGapError);
+  });
+
+  it("uses the default factory with auth headers on the upgrade", async () => {
+    const socket = new FakeSocket("ws://worker.example/stream");
+    let upgradeRequest: Request | undefined;
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      agentId: "agent",
+      apiKey: "key",
+      fetch: async (input, init) => {
+        upgradeRequest = new Request(input, init);
+        const response = new Response(null, { status: 200 });
+        Object.defineProperty(response, "webSocket", { value: socket });
+        return response;
+      },
+    });
+    const events: unknown[] = [];
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", { reconnect: { maxAttempts: 1, baseDelayMs: 1, jitter: false } }),
+      events,
+    );
+    await tick();
+    expect(upgradeRequest?.headers.get("authorization")).toBe("Bearer key");
+    expect(upgradeRequest?.headers.get("x-amethyst-agent-id")).toBe("agent");
+    expect(upgradeRequest?.headers.get("upgrade")).toBe("websocket");
+    socket.close();
+    await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
+  });
+
+  it("surfaces a 401 from the upgrade instead of retrying a generic error", async () => {
+    const sdk = new AmethystClient({
+      origin: "https://worker.example",
+      agentId: "agent",
+      apiKey: "bad",
+      fetch: async () =>
+        Response.json(
+          {
+            error: { code: "unauthorized", message: "Valid API credentials are required.", retryable: false },
+          },
+          { status: 401 },
+        ),
+    });
+    await expect(
+      collect(
+        sdk.subscribeDocumentRealtime("doc", {
+          reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
+        }),
+        [],
+      ),
+    ).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+  });
+
+  it("terminates when aborted while idle", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const controller = new AbortController();
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", {
+        createWebSocket,
+        signal: controller.signal,
+        reconnect: { maxAttempts: 3, baseDelayMs: 1, jitter: false },
+      }),
+      [],
+    );
+    await tick();
+    expect(sockets).toHaveLength(1);
+    controller.abort();
+    await expect(
+      Promise.race([
+        done,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("generator hung after abort")), 500)),
+      ]),
+    ).resolves.toBeUndefined();
+  });
+
+  it("resets the reconnect budget on progress even when the connection errors", async () => {
+    const { sdk, sockets, createWebSocket } = realtimeClient();
+    const events: unknown[] = [];
+    const done = collect(
+      sdk.subscribeDocumentRealtime("doc", {
+        createWebSocket,
+        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
+      }),
+      events,
+    );
+    await tick();
+    sockets[0]!.message(eventFrame(1));
+    await tick();
+    sockets[0]!.emit("error", {});
+    await tick();
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.message(eventFrame(2));
+    await tick();
+    sockets[1]!.emit("error", {});
+    await tick();
+    expect(sockets).toHaveLength(3);
+    sockets[2]!.close();
+    await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
   });
 
   it("reports close frames and reconnects", async () => {
@@ -637,16 +750,16 @@ describe("WebSocket realtime subscription", () => {
       sdk.subscribeDocumentRealtime("doc", {
         createWebSocket,
         onClose: (frame) => closed.push(frame),
-        reconnect: { maxAttempts: 1, baseDelayMs: 1, jitter: false },
+        reconnect: { maxAttempts: 2, baseDelayMs: 1, jitter: false },
       }),
       events,
     );
     await tick();
-    sockets[0].message({ type: "close", reason: "slow_consumer", action: "resync_document" });
+    sockets[0]!.message({ type: "close", reason: "slow_consumer", action: "resync_document" });
     await tick();
     expect(closed).toEqual([{ type: "close", reason: "slow_consumer", action: "resync_document" }]);
     expect(sockets).toHaveLength(2);
-    sockets[1].close();
+    sockets[1]!.close();
     await expect(done).rejects.toMatchObject({ status: 0, retryable: true });
   });
 });
