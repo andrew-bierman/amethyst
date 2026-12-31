@@ -70,6 +70,16 @@ describe("MCP registry verifier", () => {
     );
   });
 
+  it("rejects a remote URL that does not end at /mcp", () => {
+    for (const url of ["https://{host}/mcp/extra", "https://{host}/mcpXYZ"]) {
+      const server = validServer();
+      server.remotes[0].url = url;
+      expect(() => validateMcpRegistry(server, validPackage())).toThrow(
+        "server.json.remotes[0].url must be https://{host}/mcp",
+      );
+    }
+  });
+
   it("rejects a missing or non-required host variable", () => {
     const server = validServer();
     server.remotes[0].variables.host.isRequired = false;

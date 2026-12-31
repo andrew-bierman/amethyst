@@ -36,6 +36,9 @@ export function validateBetaProof(contents) {
       throw new Error(`${BETA_PROOF_FILES[file]} is missing required beta-proof contract text: ${text}`);
     }
   }
+  if (typeof contents.ledger !== "string") {
+    throw new Error(`${BETA_PROOF_FILES.ledger} is missing`);
+  }
   if (contents.ledger.split(/\r?\n/, 1)[0] !== EXPECTED_LEDGER_HEADER) {
     throw new Error("docs/beta/event-ledger-template.csv has an unexpected schema");
   }

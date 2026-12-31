@@ -36,6 +36,12 @@ describe("beta-proof verifier", () => {
     );
   });
 
+  it("rejects a missing ledger with a descriptive error, not a TypeError", () => {
+    const contents = validContents();
+    delete contents.ledger;
+    expect(() => validateBetaProof(contents)).toThrow("docs/beta/event-ledger-template.csv is missing");
+  });
+
   it("rejects a ledger with an unexpected header", () => {
     const contents = validContents();
     contents.ledger = "schemaVersion,exerciseId\n";

@@ -61,7 +61,7 @@ export function validateMcpRegistry(server, pkg) {
     const url = requireNonEmptyString(remote.url, `${path}.url`);
     // The host is deployment-specific, so the URL must template it in and
     // end at /mcp; a hard-coded host would break every other deployment.
-    if (!url.startsWith("https://{host}/mcp")) {
+    if (url !== "https://{host}/mcp") {
       throw new Error(`${path}.url must be https://{host}/mcp (host templated, path /mcp)`);
     }
     const variables = requireObject(remote.variables, `${path}.variables`);
