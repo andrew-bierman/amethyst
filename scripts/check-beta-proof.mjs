@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const files = {
+export const BETA_PROOF_FILES = {
   telemetry: "docs/beta/telemetry.md",
   runbook: "docs/beta/design-partner-runbook.md",
   report: "docs/beta/evidence-report-template.md",
@@ -13,16 +13,7 @@ const files = {
   issue: ".github/ISSUE_TEMPLATE/beta-finding.yml",
 };
 
-const contents = Object.fromEntries(
-  await Promise.all(
-    Object.entries(files).map(async ([name, path]) => [
-      name,
-      await readFile(resolve(root, path), "utf8"),
-    ]),
-  ),
-);
-
-const requirements = [
+export const BETA_PROOF_REQUIREMENTS = [
   ["telemetry", "at least two distinct participants using two distinct surfaces"],
   ["telemetry", "A manual handoff includes files, pasted text, chat summaries"],
   ["runbook", "partner-owned real initiative"],
@@ -36,17 +27,32 @@ const requirements = [
   ["issue", "The link is access-controlled and has a deletion date"],
 ];
 
-for (const [file, text] of requirements) {
-  if (!contents[file].includes(text)) {
-    throw new Error(`${files[file]} is missing required beta-proof contract text: ${text}`);
-  }
-}
-
-const expectedLedgerHeader =
+export const EXPECTED_LEDGER_HEADER =
   "schemaVersion,exerciseId,tenantId,documentId,leadId,occurredAt,event,participantId,surface,sectionId,documentRevision,actionKind,failureKind,outcome,elapsedMs,repeatIntent,evidenceRef,facilitatorNote";
 
-if (contents.ledger.split(/\r?\n/, 1)[0] !== expectedLedgerHeader) {
-  throw new Error("docs/beta/event-ledger-template.csv has an unexpected schema");
+export function validateBetaProof(contents) {
+  for (const [file, text] of BETA_PROOF_REQUIREMENTS) {
+    if (typeof contents[file] !== "string" || !contents[file].includes(text)) {
+      throw new Error(`${BETA_PROOF_FILES[file]} is missing required beta-proof contract text: ${text}`);
+    }
+  }
+  if (contents.ledger.split(/\r?\n/, 1)[0] !== EXPECTED_LEDGER_HEADER) {
+    throw new Error("docs/beta/event-ledger-template.csv has an unexpected schema");
+  }
+  return contents;
 }
 
-console.log("Beta proof contract is complete.");
+async function main() {
+  const contents = Object.fromEntries(
+    await Promise.all(
+      Object.entries(BETA_PROOF_FILES).map(async ([name, path]) => [
+        name,
+        await readFile(resolve(root, path), "utf8"),
+      ]),
+    ),
+  );
+  validateBetaProof(contents);
+  console.log("Beta proof contract is complete.");
+}
+
+if (import.meta.main) await main();
