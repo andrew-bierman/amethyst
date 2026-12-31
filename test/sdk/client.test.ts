@@ -256,3 +256,150 @@ describe("generated Amethyst SDK", () => {
     expect(error).toMatchObject({ status: 0, retryable: true, message: "The invite exchange timed out." });
   });
 });
+
+describe("section claim and reconcile helpers", () => {
+  type FakeState = {
+    markdown: string;
+    version: number;
+    failClaim?: boolean;
+    failRelease?: boolean;
+    conflictOnce?: boolean;
+    alwaysConflict?: boolean;
+  };
+
+  function makeClient(state: FakeState) {
+    const calls: string[] = [];
+    const fetchMock: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname.replace(/^\/api\/v1/, "");
+      calls.push(`${request.method} ${path}`);
+      if (path.endsWith("/claim") && request.method === "PUT") {
+        if (state.failClaim) {
+          return Response.json(
+            { error: { code: "conflict", message: "Already claimed.", retryable: false } },
+            { status: 409 },
+          );
+        }
+        return Response.json({ data: null });
+      }
+      if (path.endsWith("/claim") && request.method === "DELETE") {
+        if (state.failRelease) {
+          return Response.json(
+            { error: { code: "internal", message: "Release failed.", retryable: true } },
+            { status: 500 },
+          );
+        }
+        return Response.json({ data: null });
+      }
+      if (request.method === "GET" && /\/sections\/[^/]+$/.test(path)) {
+        return Response.json({ data: { markdown: state.markdown, baseVersion: `v${state.version}` } });
+      }
+      if (request.method === "PUT" && /\/sections\/[^/]+$/.test(path)) {
+        const body = (await request.json()) as { markdown: string; baseVersion: string };
+        if (state.conflictOnce) {
+          state.conflictOnce = false;
+          state.version += 1;
+          state.markdown = "Concurrent edit.";
+        }
+        if (state.alwaysConflict || body.baseVersion !== `v${state.version}`) {
+          return Response.json({
+            data: {
+              status: "conflict",
+              code: "overlapping_changes",
+              recovery: "re_read_and_retry",
+              message: "Overlapping changes.",
+              markdown: state.markdown,
+              baseVersion: `v${state.version}`,
+            },
+          });
+        }
+        state.markdown = body.markdown;
+        state.version += 1;
+        return Response.json({
+          data: { status: "applied", markdown: body.markdown, baseVersion: `v${state.version}` },
+        });
+      }
+      throw new Error(`unexpected request ${request.method} ${path}`);
+    };
+    return {
+      sdk: new AmethystClient({
+        origin: "https://worker.example",
+        agentId: "agent",
+        apiKey: "key",
+        fetch: fetchMock,
+      }),
+      calls,
+    };
+  }
+
+  it("claims, passes the snapshot to the callback, and releases", async () => {
+    const { sdk, calls } = makeClient({ markdown: "Original.", version: 1 });
+    const result = await sdk.withSectionClaim("doc", "section", async (snapshot) => {
+      expect(snapshot).toEqual({ markdown: "Original.", baseVersion: "v1" });
+      return "done";
+    });
+    expect(result).toBe("done");
+    expect(calls).toEqual([
+      "PUT /documents/doc/sections/section/claim",
+      "GET /documents/doc/sections/section",
+      "DELETE /documents/doc/sections/section/claim",
+    ]);
+  });
+
+  it("releases the claim and propagates the callback error", async () => {
+    const { sdk, calls } = makeClient({ markdown: "Original.", version: 1 });
+    const failure = new Error("callback failed");
+    await expect(
+      sdk.withSectionClaim("doc", "section", () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    expect(calls.at(-1)).toBe("DELETE /documents/doc/sections/section/claim");
+  });
+
+  it("does not run the callback or release when the claim fails", async () => {
+    const { sdk, calls } = makeClient({ markdown: "Original.", version: 1, failClaim: true });
+    let ran = false;
+    await expect(
+      sdk.withSectionClaim("doc", "section", () => {
+        ran = true;
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(ran).toBe(false);
+    expect(calls).toEqual(["PUT /documents/doc/sections/section/claim"]);
+  });
+
+  it("surfaces a release failure only when the callback succeeded", async () => {
+    const { sdk } = makeClient({ markdown: "Original.", version: 1, failRelease: true });
+    await expect(sdk.withSectionClaim("doc", "section", () => "ok")).rejects.toMatchObject({ status: 500 });
+  });
+
+  it("reconciles a conflict by re-reading and rebuilding against fresh content", async () => {
+    const state: FakeState = { markdown: "Original.", version: 1, conflictOnce: true };
+    const { sdk, calls } = makeClient(state);
+    const seen: string[] = [];
+    const result = await sdk.updateSectionWithReconcile("doc", "section", (snapshot) => {
+      seen.push(snapshot.baseVersion);
+      return `${snapshot.markdown}\n\nAppended.`;
+    });
+    expect(result).toMatchObject({ status: "applied", markdown: "Concurrent edit.\n\nAppended." });
+    expect(seen).toEqual(["v1", "v2"]);
+    expect(calls.filter((call) => call.startsWith("GET"))).toHaveLength(2);
+    expect(calls.filter((call) => call.startsWith("PUT"))).toHaveLength(2);
+  });
+
+  it("returns the final conflict after exhausting maxAttempts", async () => {
+    const state: FakeState = { markdown: "Original.", version: 1, alwaysConflict: true };
+    const { sdk, calls } = makeClient(state);
+    const result = await sdk.updateSectionWithReconcile("doc", "section", "Replacement.", { maxAttempts: 2 });
+    expect(result.status).toBe("conflict");
+    expect(calls.filter((call) => call.startsWith("PUT"))).toHaveLength(2);
+  });
+
+  it("rejects a non-positive maxAttempts", async () => {
+    const { sdk } = makeClient({ markdown: "Original.", version: 1 });
+    await expect(
+      sdk.updateSectionWithReconcile("doc", "section", "x", { maxAttempts: 0 }),
+    ).rejects.toBeInstanceOf(RangeError);
+  });
+});

@@ -90,6 +90,69 @@ export class AmethystClient {
   readClaims(docId: string) { return this.#request<Schema<"ClaimList">>("readClaims", "GET", `/documents/${encodeURIComponent(docId)}/claims`); }
   claimSection(docId: string, sectionId: string) { return this.#request<null>("claimSection", "PUT", `${this.#section(docId, sectionId)}/claim`); }
   releaseSection(docId: string, sectionId: string) { return this.#request<null>("releaseSection", "DELETE", `${this.#section(docId, sectionId)}/claim`); }
+
+  /**
+   * Claims a section, reads its current snapshot, runs `callback`, and
+   * releases the claim afterwards — even when the callback throws. The
+   * callback's error takes precedence over a release failure; a release
+   * failure surfaces only when the callback succeeded. If the claim or the
+   * initial read fails, the callback does not run and no release is sent.
+   */
+  async withSectionClaim<T>(
+    docId: string,
+    sectionId: string,
+    callback: (snapshot: Schema<"SectionSnapshot">) => Promise<T> | T,
+  ): Promise<T> {
+    await this.claimSection(docId, sectionId);
+    let result: T | undefined;
+    let callbackError: unknown;
+    let hasCallbackError = false;
+    try {
+      result = await callback(await this.readSection(docId, sectionId));
+    } catch (cause) {
+      hasCallbackError = true;
+      callbackError = cause;
+    }
+    try {
+      await this.releaseSection(docId, sectionId);
+    } catch (cause) {
+      if (!hasCallbackError) throw cause;
+    }
+    if (hasCallbackError) throw callbackError;
+    return result as T;
+  }
+
+  /**
+   * Reads a section and updates it, reconciling conflicts by re-reading and
+   * retrying against the fresh `baseVersion` up to `maxAttempts` update
+   * attempts (default 3). A string `markdown` is submitted unchanged on
+   * every attempt; a function receives each fresh snapshot so the edit can
+   * be rebuilt against current content. Returns the final result, which is
+   * a `conflict` only when every attempt conflicted.
+   */
+  async updateSectionWithReconcile(
+    docId: string,
+    sectionId: string,
+    markdown: string | ((snapshot: Schema<"SectionSnapshot">) => string),
+    options: { maxAttempts?: number } = {},
+  ): Promise<Schema<"SectionUpdateResult">> {
+    const maxAttempts = options.maxAttempts ?? 3;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+      throw new RangeError("updateSectionWithReconcile maxAttempts must be a positive integer.");
+    }
+    let lastConflict: Schema<"SectionUpdateResult"> | undefined;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const snapshot = await this.readSection(docId, sectionId);
+      const nextMarkdown = typeof markdown === "function" ? markdown(snapshot) : markdown;
+      const result = await this.updateSection(docId, sectionId, {
+        markdown: nextMarkdown,
+        baseVersion: snapshot.baseVersion,
+      });
+      if (result.status === "applied") return result;
+      lastConflict = result;
+    }
+    return lastConflict as Schema<"SectionUpdateResult">;
+  }
   getAwarenessState(docId: string) { return this.#request<Schema<"PresenceList">>("getAwarenessState", "GET", `/documents/${encodeURIComponent(docId)}/awareness`); }
   heartbeat(docId: string) { return this.#request<null>("heartbeat", "POST", `/documents/${encodeURIComponent(docId)}/heartbeat`); }
   getDiffSince(docId: string, sectionId: string, baseVersion: string) { return this.#request<Schema<"MarkdownDiff">>("getDiffSince", "GET", `${this.#section(docId, sectionId)}/diff?baseVersion=${encodeURIComponent(baseVersion)}`); }
